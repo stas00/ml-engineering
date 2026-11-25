@@ -554,7 +554,8 @@ PATTERNS = {
         about="MoE expert parallelism over groups of ep ranks, each with its own tokens and attention weights and an "
               "equal share of the experts, as Megatron-LM's alltoall token dispatcher runs it: an all_to_all sends "
               "each token to its top_k experts' ranks and another sends their outputs back, with a routing that "
-              "sends each expert the same number of tokens. --model has to be an MoE model, e.g. qwen3-30b-a3b",
+              "sends each expert the same number of tokens, and shared experts, if the model has any, computing each "
+              "rank's own tokens. --model has to be an MoE model, e.g. qwen3-30b-a3b",
         settings=dict(
             ep=("node", degree_setting, "the expert-parallel degree, `node` for the GPUs of a node"),
             micro_batches=("1", count_setting, "2 splits the tokens into 2 micro-batches, and runs the all_to_all "
@@ -565,7 +566,10 @@ PATTERNS = {
                         "of its experts and copy it into the expert's rows themselves - deepep needs DeepEP "
                         "(https://github.com/deepseek-ai/DeepEP) installed, which no other pattern or setting needs"),
             deepep_sms=("0", count_setting, "the SMs of DeepEP's kernels, 0 for DeepEP's own estimate for the "
-                        "topology"))),
+                        "topology"),
+            shared_expert_overlap=("0", bool_setting, "for a model with shared experts, 1 computes them while the "
+                                   "all_to_all calls are in flight, as Megatron-LM's --moe-shared-expert-overlap "
+                                   "does - 0 computes them before the router, as Megatron-LM does by default"))),
     "pp": dict(
         about="Megatron-LM's interleaved 1F1B pipeline schedule over groups of pp ranks, world size / pp ranks apart "
               "as in Megatron-LM, so that with pp=2 over 2 nodes each sends to the other node: the layers are split "
@@ -849,20 +853,32 @@ def load_model_shape(model, moe=False):
             path = hf_hub_download(model, "config.json")
         config = json.load(open(path))
         config = config.get("text_config", config)
-    experts = next((config[key] for key in ("num_experts", "num_local_experts", "n_routed_experts")
-                    if config.get(key)), None)
+    first = lambda *keys: next((config[key] for key in keys if config.get(key)), None)
+    experts = first("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts")
     if experts and not moe:
         sys.exit(f"--model {model} has MoE layers of {experts} experts, which only the ep pattern models")
     if moe and not experts:
         sys.exit(f"--model {model} has no MoE layers, which the ep pattern needs - e.g. qwen3-30b-a3b")
-    if moe and (config.get("n_shared_experts") or config.get("shared_expert_intermediate_size")):
-        sys.exit(f"--model {model} has shared experts, which aren't modeled yet")
     h, heads = config["hidden_size"], config["num_attention_heads"]
-    shape = dict(h=h, f=config["intermediate_size"], heads=heads, kv=config.get("num_key_value_heads") or heads,
-                 hd=config.get("head_dim") or h // heads)
+    shape = dict(h=h, f=config.get("intermediate_size") if moe else config["intermediate_size"], heads=heads,
+                 kv=config.get("num_key_value_heads") or heads, hd=config.get("head_dim") or h // heads)
     if moe:
-        shape.update(experts=experts, top_k=config["num_experts_per_tok"],
-                     fe=config.get("moe_intermediate_size") or config["intermediate_size"])
+        fe = config.get("moe_intermediate_size") or config["intermediate_size"]
+        shape.update(experts=experts, top_k=first("num_experts_per_tok", "top_k_experts", "moe_top_k"), fe=fe)
+        # the summed intermediate size of the shared experts, as each model family's config gives it: Qwen's with a
+        # gate, MiniMax's, Step's, DeepSeek's in experts of the routed ones' size, and Gemma 4's dense MLP beside its
+        # experts
+        n_shared = config.get("n_shared_experts") or 0
+        if config.get("shared_expert_intermediate_size"):
+            shape.update(fs=config["shared_expert_intermediate_size"], shared_gate=True)
+        elif config.get("shared_intermediate_size"):
+            shape["fs"] = config["shared_intermediate_size"] * max(n_shared, 1)
+        elif config.get("share_expert_dim"):
+            shape["fs"] = config["share_expert_dim"]
+        elif n_shared:
+            shape["fs"] = n_shared * fe
+        elif config.get("enable_moe_block"):
+            shape["fs"] = config["intermediate_size"]
     return shape
 
 # a layer's weights in the order of its parameters, as Hugging Face's Llama and Qwen layers have them
@@ -931,6 +947,11 @@ class Layer:
             return out
         self.w, self.g = views(params), views(grads)
         self.saved = None
+
+    def drop_activations(self, x):
+        """Keeps only the layer's input `x`, from which backward recomputes the rest, as activation checkpointing
+        does"""
+        self.saved, self.input = None, x
 
     def forward(self, x, hook=no_hook):
         heads, kv, hd = self.shape["heads"], self.shape["kv"], self.shape["hd"]
@@ -1003,6 +1024,7 @@ class Step:
 
     def __init__(self, settings, shape, tokens, seqlen, layers, rs_group=None, priority=0):
         self.settings, self.L = settings, layers
+        self.ac = not args.no_activation_checkpointing
         self.gas = settings.get("gas", 1)
         if self.gas < 1:
             sys.exit("--set gas: use 1 or more")
@@ -1083,8 +1105,20 @@ class Step:
 
         def run(layer, i, pass_, x):
             hook = lambda when, stage: self.stage_hook(i, pass_, when, stage)
+            if pass_ == "backward" and self.ac:
+                # activation checkpointing: the layer's forward again, from its saved input, before its backward
+                recompute = lambda when, stage: self.stage_hook(i, "recompute", when, stage)
+                if compute:
+                    layer.forward(layer.input, recompute)
+                else:
+                    for stage in STAGES:
+                        recompute("before", stage)
+                        recompute("after", stage)
             if compute:
-                return getattr(layer, pass_)(x, hook)
+                out = getattr(layer, pass_)(x, hook)
+                if pass_ == "forward" and self.ac:
+                    layer.drop_activations(x)
+                return out
             for stage in (STAGES if pass_ == "forward" else reversed(STAGES)):
                 hook("before", stage)
                 hook("after", stage)
@@ -1281,9 +1315,11 @@ class DSZero3Step(Step):
         self.largest = max(weight_numels(shape).values())
         super().__init__(settings, shape, tokens, seqlen, layers)
         # the modules in the order the step uses them
+        # with activation checkpointing each layer's backward starts with its forward again
         self.trace = ([(i, name) for i in range(layers) for name in WEIGHTS] +
-                      [(i, name) for i in reversed(range(layers)) for stage in reversed(STAGES)
-                       for name in reversed(STAGES[stage])])
+                      [(i, name) for i in reversed(range(layers))
+                       for name in (WEIGHTS if self.ac else ()) + tuple(
+                           name for stage in reversed(STAGES) for name in reversed(STAGES[stage]))])
         numel = lambda key: self.numels[key[1]]
         self.keep, self.next_use = [], []
         for s, key in enumerate(self.trace):
@@ -1375,7 +1411,7 @@ class DSZero3Step(Step):
     def stage_hook(self, i, pass_, when, stage):
         if not self.comm:
             return
-        names = STAGES[stage] if pass_ == "forward" else tuple(reversed(STAGES[stage]))
+        names = STAGES[stage] if pass_ != "backward" else tuple(reversed(STAGES[stage]))
         if when == "before":
             self.used = []
             for _ in names:
@@ -1527,20 +1563,22 @@ class Comm:
     `real` False they stand in for the collectives without communicating, returning the output of the same call in
     the last step with real collectives - the n-th call of its name and shape since begin_step() - so that the
     compute alone computes on the same matrices as the overlapped step, which keeps every output of a step in memory.
-    While `recording` is a list each collective is recorded into it, so that replay() can queue the step's collectives
-    alone"""
+    A call given its input as `stand_in` returns instead the input of the previous call of its name and shape in the
+    step - a layer earlier, and so out of the L2 cache, which still holds part of the input just written - or its own
+    for the first call, and its output isn't kept. While `recording` is a list each collective is recorded into it,
+    so that replay() can queue the step's collectives alone"""
     def __init__(self, group):
         self.group = group
         self.size, self.rank = dist.get_world_size(group), dist.get_rank(group)
         self.global_ranks = dist.get_process_group_ranks(group)
         self.real, self.recording, self.calls, self.phase = True, None, [], "forward"
-        self.buffers, self.stand_ins, self.call_index = {}, {}, {}
+        self.buffers, self.stand_ins, self.call_index, self.previous = {}, {}, {}, {}
         # the memory pool of the CUDA graphs that the step's layers capture, if any
         self.graph_pool = None
 
     def begin_step(self):
         """Starts counting the calls of each name and shape again, so that each call gets its own stand-in"""
-        self.call_index = {}
+        self.call_index, self.previous = {}, {}
 
     def peer(self, offset):
         """The global rank `offset` ranks after this one in the group, around the ring"""
@@ -1553,10 +1591,15 @@ class Comm:
             self.buffers[key] = (torch.randn(shape, device=device()) * 0.02).to(dtype)
         return self.buffers[key]
 
-    def empty(self, name, shape, dtype=torch.bfloat16):
+    def empty(self, name, shape, dtype=torch.bfloat16, stand_in=None):
         """The output of a collective: a new tensor, kept as the stand-in for this call, or with `real` False the
         stand-in"""
         key = (name, tuple(shape), dtype)
+        if stand_in is not None:
+            if self.real:
+                return torch.empty(shape, dtype=dtype, device=device())
+            out, self.previous[key] = self.previous.get(key, stand_in), stand_in
+            return out
         index = self.call_index[key] = self.call_index.get(key, -1) + 1
         if not self.real:
             stand_in = self.stand_ins.get(key + (index,))
@@ -1593,9 +1636,11 @@ class Comm:
         out = self.empty(name, (full.shape[0] // self.size,) + tuple(full.shape[1:]), full.dtype)
         return self.collective("reduce_scatter", out, full, async_)
 
-    def all_to_all(self, name, inp, async_=False):
-        """Sends the i-th of `inp`'s equal pieces along its first dimension to the group's rank i"""
-        return self.collective("all_to_all", self.empty(name, inp.shape, inp.dtype), inp, async_)
+    def all_to_all(self, name, inp, async_=False, input_stand_in=False):
+        """Sends the i-th of `inp`'s equal pieces along its first dimension to the group's rank i - with
+        `input_stand_in` the compute alone gets the input of the previous call as the output, as empty() says"""
+        out = self.empty(name, inp.shape, inp.dtype, inp if input_stand_in else None)
+        return self.collective("all_to_all", out, inp, async_)
 
     def p2p(self, sends, recvs):
         """Queues the sends, (tensor, peer), and the receives, (buffer, peer), in one batch, returning a Handle - each
@@ -1674,6 +1719,7 @@ class MPStep:
     tokens_desc = "tokens per rank"
 
     def __init__(self, name, degree, parallelism=None, strided=False):
+        self.ac = not args.no_activation_checkpointing
         self.c = Comm(parallel_group(name, degree, strided))
         self.parallelism = parallelism or f"{name}={degree}"
         self.sym_mem = SymMem([])
@@ -1713,12 +1759,18 @@ class MPStep:
         c.phase = "forward"
         x = self.x
         for layer in self.layers:
-            x = layer.forward(x)
+            out = layer.forward(x)
+            if self.ac:
+                layer.drop_activations(x)
+            x = out
             mark()
         events[1].record()
         c.phase = "backward"
         dx = self.dout
         for layer in reversed(self.layers):
+            if self.ac:
+                # a full recompute, which queues the layer's forward collectives again
+                layer.forward(layer.input)
             dx = layer.backward(dx)
             mark()
         self.out, self.dx = x, dx
@@ -1918,7 +1970,9 @@ class GraphedAttention:
             layer.out_buf[:, :, self.rows_of] += self.attn.detach()
 
     def forward(self, kv):
-        self.kv.copy_(kv)
+        # through .data, as a copy into the tensor itself would bump the version that autograd saved for its k and v
+        # and fail the backward that a recompute with activation checkpointing runs after it
+        self.kv.data.copy_(kv)
         self.fwd.replay()
 
     def backward(self, layer):
@@ -1976,7 +2030,8 @@ class RingLayer(Layer):
         if self.cuda_graphs:
             if not self.graphs:
                 self.q_buf, self.out_buf = torch.empty_like(q), torch.empty_like(q)
-            self.q_buf.copy_(q)
+            # through .data for the reason given in GraphedAttention.forward
+            self.q_buf.data.copy_(q)
             out = self.out_buf
         else:
             out = torch.zeros_like(q)
@@ -2091,18 +2146,34 @@ class EPLayer:
     each rank sends the same number of tokens to every rank, each expert computing the same number of tokens in one
     batched matmul, which stands in for a grouped GEMM. The router's backward is left out. With 2 micro-batches the
     all_to_all calls of one overlap with the compute of the other, as DeepSeek's DualPipe and SGLang's two-batch
-    overlap have them do"""
-    def __init__(self, c, shape, tokens, seqlen, micro_batches):
+    overlap have them do. The shared experts, if the model has any, compute each rank's own tokens as one MLP of
+    their summed intermediate size, as Megatron-LM's SharedExpertMLP does: before the router, or with
+    `shared_overlap` its first matmul and activation during the dispatch and its second during the combine, as
+    Megatron-LM's --moe-shared-expert-overlap runs them, and their backward during the gradients' all_to_all calls.
+    In the compute alone the input of each all_to_all a layer earlier stands in for its output: with the balanced
+    routing, each rank sends a tensor of the same shape as the one it receives, its values drawn alike, so the compute
+    sees values of a neighboring layer without a step keeping all its outputs"""
+    def __init__(self, c, shape, tokens, seqlen, micro_batches, shared_overlap=False):
         h, heads, kv, hd = shape["h"], shape["heads"], shape["kv"], shape["hd"]
         ranks = c.size
         self.c, self.shape, self.seqlen, self.mb = c, shape, seqlen, micro_batches
         self.top_k, self.local = shape["top_k"], shape["experts"] // ranks
-        fe = shape["fe"]
+        fe, fs = shape["fe"], shape.get("fs", 0)
         self.Wqkv, self.Wo = random_bf16((heads + 2 * kv) * hd, h), random_bf16(h, heads * hd)
         self.Wr = random_bf16(shape["experts"], h)
         self.Wgu, self.Wd = random_bf16(self.local, 2 * fe, h), random_bf16(self.local, h, fe)
         self.gWqkv, self.gWo = torch.empty_like(self.Wqkv), torch.empty_like(self.Wo)
         self.gWgu, self.gWd = torch.empty_like(self.Wgu), torch.empty_like(self.Wd)
+        self.shared, self.shared_overlap = fs > 0, shared_overlap and fs > 0
+        self.shared_weights = []
+        if self.shared:
+            self.Wsgu, self.Wsd = random_bf16(2 * fs, h), random_bf16(h, fs)
+            self.shared_weights = [self.Wsgu, self.Wsd]
+            # Qwen's shared experts have their output scaled by a sigmoid of a linear of the token
+            self.Wsg = random_bf16(1, h) if shape.get("shared_gate") else None
+            if self.Wsg is not None:
+                self.shared_weights.append(self.Wsg)
+        self.shared_grads = [torch.empty_like(w) for w in self.shared_weights]
         rows = tokens // micro_batches
         self.copies = rows * self.top_k
         # each token's top_k copies, in the order they're sent to the ranks, and the received ones' order by expert
@@ -2110,6 +2181,10 @@ class EPLayer:
         self.token_of = torch.arange(rows, device=device()).repeat_interleave(self.top_k)[self.order]
         self.by_expert = torch.randperm(self.copies, device=device())
         self.unsort = torch.argsort(self.by_expert)
+
+    def drop_activations(self, x):
+        """As Layer.drop_activations"""
+        self.mbs, self.input = None, x
 
     def attn(self, m):
         heads, kv, hd = self.shape["heads"], self.shape["kv"], self.shape["hd"]
@@ -2122,7 +2197,43 @@ class EPLayer:
         m["a"] = m["attn"].detach().transpose(1, 2).reshape(T, heads * hd)
         m["h1"] = x + F.linear(m["a"], self.Wo)
         m["hn"], m["hg"] = rms_norm(m["h1"])
+        if self.shared and not self.shared_overlap:
+            self.shared_fc1(m)
+            self.shared_fc2(m)
         self.route(m, F.linear(m["hn"], self.Wr).softmax(dim=-1).topk(self.top_k, dim=-1).values)
+
+    def shared_fc1(self, m):
+        """The shared experts' first matmul and activation, and their gate"""
+        m["sgu"] = F.linear(m["hn"], self.Wsgu)
+        g, u = m["sgu"].chunk(2, dim=-1)
+        m["sact"] = F.silu(g) * u
+        if self.Wsg is not None:
+            m["sgate"] = torch.sigmoid(F.linear(m["hn"], self.Wsg))
+
+    def shared_fc2(self, m):
+        m["sout"] = F.linear(m["sact"], self.Wsd)
+
+    def shared_output(self, m):
+        return m["sout"] * m["sgate"] if self.Wsg is not None else m["sout"]
+
+    def shared_fc2_backward(self, m):
+        dout = m["dout"]
+        gWsd = self.shared_grads[1]
+        if self.Wsg is not None:
+            sg = m["sgate"]
+            m["dsgate"] = (dout * m["sout"]).sum(dim=-1, keepdim=True) * sg * (1 - sg)
+            dout = dout * sg
+        torch.matmul(dout.t(), m["sact"], out=gWsd)
+        m["dsact"] = dout @ self.Wsd
+
+    def shared_fc1_backward(self, m):
+        """Leaves the gradient of the tokens from the shared experts in m["dsh"]"""
+        dsgu = swiglu_backward(m["dsact"], m["sgu"])
+        torch.matmul(dsgu.t(), m["hn"], out=self.shared_grads[0])
+        m["dsh"] = dsgu @ self.Wsgu
+        if self.Wsg is not None:
+            torch.matmul(m["dsgate"].t(), m["hn"], out=self.shared_grads[2])
+            m["dsh"] = m["dsh"] + m["dsgate"] @ self.Wsg
 
     def route(self, m, weights):
         """Puts the tokens to send, a copy per expert, into m["send"], given their top_k router weights"""
@@ -2142,7 +2253,8 @@ class EPLayer:
         m["send"] = torch.bmm(act, self.Wd.transpose(1, 2)).reshape(self.copies, -1).index_select(0, self.unsort)
 
     def combine(self, m):
-        return m["h1"] + torch.zeros_like(m["h1"]).index_add_(0, self.token_of, m["recv"] * m["weights"])
+        out = m["h1"] + torch.zeros_like(m["h1"]).index_add_(0, self.token_of, m["recv"] * m["weights"])
+        return out + self.shared_output(m) if self.shared else out
 
     def combine_backward(self, m):
         m["send"] = m["dout"].index_select(0, self.token_of) * m["weights"]
@@ -2156,7 +2268,13 @@ class EPLayer:
 
     def attn_backward(self, m):
         heads, hd = self.shape["heads"], self.shape["hd"]
-        dh1 = m["dout"] + rms_norm_backward(m["hg"], self.gather_grad(m))
+        dhn = self.gather_grad(m)
+        if self.shared:
+            if not self.shared_overlap:
+                self.shared_fc2_backward(m)
+                self.shared_fc1_backward(m)
+            dhn = dhn + m["dsh"]
+        dh1 = m["dout"] + rms_norm_backward(m["hg"], dhn)
         T, S = dh1.shape[0], self.seqlen
         torch.matmul(dh1.t(), m["a"], out=self.gWo)
         dattn = (dh1 @ self.Wo).view(T // S, S, heads, hd).transpose(1, 2)
@@ -2167,21 +2285,29 @@ class EPLayer:
 
     def run(self, mbs, stages):
         """Runs the stages, each a function of a micro-batch followed by an all_to_all of its m["send"] into
-        m["recv"], or None for the last stage. With 1 micro-batch each all_to_all blocks; with 2 one micro-batch's
-        all_to_all is in flight while the other one computes"""
+        m["recv"], and a function to compute while that all_to_all is in flight, or None - the last stage has no
+        all_to_all. With 1 micro-batch each all_to_all blocks, unless there's something to compute while it's in
+        flight; with 2 one micro-batch's all_to_all is in flight while the other one computes"""
         if len(mbs) == 1:
             m = mbs[0]
-            for stage, name in stages[:-1]:
+            for stage, name, during in stages[:-1]:
                 stage(m)
-                m["recv"], _ = self.exchange(name, 0, m, False)
+                if during is None:
+                    m["recv"], _ = self.exchange(name, 0, m, False)
+                    continue
+                m["recv"], handle = self.exchange(name, 0, m, True)
+                during(m)
+                handle.wait()
             return [stages[-1][0](m)]
         pending = [None, None]
-        for stage, name in stages[:-1]:
+        for stage, name, during in stages[:-1]:
             for i, m in enumerate(mbs):
                 if pending[i] is not None:
                     pending[i].wait()
                 stage(m)
                 m["recv"], pending[i] = self.exchange(name, i, m, True)
+                if during is not None:
+                    during(m)
         outs = []
         for i, m in enumerate(mbs):
             pending[i].wait()
@@ -2192,19 +2318,24 @@ class EPLayer:
         """Sends micro-batch i's m["send"] with the all_to_all of stage `name`, returning what it received and, if
         `async_`, the Handle to wait for before using it"""
         if not async_:
-            return self.c.all_to_all(name, m["send"]), None
-        return self.c.all_to_all(f"{name} {i}", m["send"], async_=True)
+            return self.c.all_to_all(name, m["send"], input_stand_in=True), None
+        return self.c.all_to_all(f"{name} {i}", m["send"], async_=True, input_stand_in=True)
 
     def forward(self, x):
         self.mbs = [dict(x=t) for t in x.chunk(self.mb)]
-        return torch.cat(self.run(self.mbs, [(self.attn, "dispatch"), (self.experts, "combine"),
-                                             (self.combine, None)]))
+        overlap = self.shared_overlap
+        return torch.cat(self.run(self.mbs, [(self.attn, "dispatch", self.shared_fc1 if overlap else None),
+                                             (self.experts, "combine", self.shared_fc2 if overlap else None),
+                                             (self.combine, None, None)]))
 
     def backward(self, dout):
         for m, t in zip(self.mbs, dout.chunk(self.mb)):
             m["dout"] = t
-        dx = torch.cat(self.run(self.mbs, [(self.combine_backward, "combine grad"),
-                                           (self.experts_backward, "dispatch grad"), (self.attn_backward, None)]))
+        overlap = self.shared_overlap
+        dx = torch.cat(self.run(self.mbs, [
+            (self.combine_backward, "combine grad", self.shared_fc2_backward if overlap else None),
+            (self.experts_backward, "dispatch grad", self.shared_fc1_backward if overlap else None),
+            (self.attn_backward, None, None)]))
         self.mbs = None
         return dx
 
@@ -2216,8 +2347,8 @@ class DeepEPLayer(EPLayer):
     combine a dispatch. The routing is balanced, as for the all_to_all calls, and the same in every step, so each
     dispatch reuses the layout of the first one, which DeepEP computes with a host sync - in training each routing
     needs one"""
-    def __init__(self, c, shape, tokens, seqlen, micro_batches, buffer, num_sms):
-        super().__init__(c, shape, tokens, seqlen, micro_batches)
+    def __init__(self, c, shape, tokens, seqlen, micro_batches, buffer, num_sms, shared_overlap=False):
+        super().__init__(c, shape, tokens, seqlen, micro_batches, shared_overlap)
         import deep_ep
         self.buffer, self.num_sms = buffer, num_sms
         rows, experts = tokens // micro_batches, shape["experts"]
@@ -2273,7 +2404,7 @@ class DeepEPLayer(EPLayer):
         m["send"] = torch.bmm(act, self.Wd.transpose(1, 2)).reshape(-1, self.shape["h"]) * m["w"]
 
     def combine(self, m):
-        return m["h1"] + m["recv"]
+        return m["h1"] + m["recv"] + self.shared_output(m) if self.shared else m["h1"] + m["recv"]
 
     def combine_backward(self, m):
         m["send"] = m["dout"]
@@ -2298,8 +2429,11 @@ class EPStep(MPStep):
         if tokens % mb or copies % (ranks * local):
             sys.exit(f"--tokens {tokens}: each of the {mb} micro-batches' tokens times top_k={shape['top_k']} has "
                      f"to split evenly over {ranks} ranks and {local} experts each")
+        shared_overlap = settings["shared_expert_overlap"]
+        if shared_overlap and not shape.get("fs"):
+            sys.exit(f"--set shared_expert_overlap=1: --model {args.model} has no shared experts")
         if settings["dispatcher"] == "nccl":
-            self.layers = [EPLayer(self.c, shape, tokens, seqlen, mb) for _ in range(layers)]
+            self.layers = [EPLayer(self.c, shape, tokens, seqlen, mb, shared_overlap) for _ in range(layers)]
         else:
             import deep_ep
             if tokens // mb % shape["experts"]:
@@ -2311,17 +2445,19 @@ class EPStep(MPStep):
             # set here, as a dispatch with a cached layout doesn't make its own estimate
             num_sms = settings["deepep_sms"] or buffer.get_theoretical_num_sms(shape["experts"], shape["top_k"])
             self.parallelism = f"ep={ranks} with DeepEP's dispatch and combine on {num_sms} SMs"
-            self.layers = [DeepEPLayer(self.c, shape, tokens, seqlen, mb, buffer, num_sms) for _ in range(layers)]
+            self.layers = [DeepEPLayer(self.c, shape, tokens, seqlen, mb, buffer, num_sms, shared_overlap)
+                           for _ in range(layers)]
         self.x = torch.randn(tokens, shape["h"], dtype=torch.bfloat16, device=device())
         self.dout = torch.randn(tokens, shape["h"], dtype=torch.bfloat16, device=device()) * 0.01
         h, heads, kv, hd = shape["h"], shape["heads"], shape["kv"], shape["hd"]
         attention_numel = (heads + 2 * kv) * hd * h + h * heads * hd
         attention = 2 * (tokens // seqlen) * seqlen**2 * heads * hd
-        experts = 2 * tokens * shape["top_k"] * 3 * h * shape["fe"]
+        experts = 2 * tokens * 3 * h * (shape["top_k"] * shape["fe"] + shape.get("fs", 0))
         self.flops = layers * 3 * (2 * tokens * attention_numel + attention + experts)
 
     def gradients(self):
-        return [g for layer in self.layers for g in (layer.gWqkv, layer.gWo, layer.gWgu, layer.gWd)]
+        return [g for layer in self.layers
+                for g in [layer.gWqkv, layer.gWo, layer.gWgu, layer.gWd] + layer.shared_grads]
 
 class PPStep(MPStep):
     """Megatron-LM's interleaved 1F1B pipeline schedule over groups of pp ranks, as forward_backward_pipelining_with_
@@ -2486,8 +2622,11 @@ class PPStep(MPStep):
             x = self.x if x is None else x
             acts = []
             for layer in self.chunks[ch]:
-                x = layer.forward(x)
-                acts.append(layer.saved)
+                out = layer.forward(x)
+                # with activation checkpointing only each layer's input is kept, for its recompute in backward
+                acts.append(x if self.ac else layer.saved)
+                layer.saved = None
+                x = out
                 mark()
             saved[ch].append(acts)
             self.out = x
@@ -2501,7 +2640,10 @@ class PPStep(MPStep):
             acts, dx = saved[ch].pop(0), grads[ch].pop(0)
             dx = self.dout if dx is None else dx
             for layer, a in zip(reversed(self.chunks[ch]), reversed(acts)):
-                layer.saved = a
+                if self.ac:
+                    layer.forward(a)
+                else:
+                    layer.saved = a
                 dx = layer.backward(dx)
                 mark()
             self.dx = dx
@@ -2715,8 +2857,11 @@ def run_zero(pattern, settings):
             res = measure_zero(step, f"{pattern} {tokens} tokens")
             res["collectives"] = step.collectives()
             res["forward_comm"], res["post_step_comm"] = step.forward_comm, step.post_step_comm
-            res["flops"] = getattr(step, "flops",
-                                   getattr(step, "gas", 1) * args.layers * layer_flops(shape, tokens, seqlen))
+            res["flops"] = (step.flops if hasattr(step, "flops") else
+                            getattr(step, "gas", 1) * args.layers * layer_flops(shape, tokens, seqlen))
+            if not args.no_activation_checkpointing:
+                # the recomputed forward, a third of a layer's forward and backward
+                res["flops"] = res["flops"] * 4 // 3
             res["tokens_desc"] = getattr(step, "tokens_desc", "tokens per rank")
             res["parallelism"] = getattr(step, "parallelism", None)
             res["phase_names"] = getattr(step, "phase_names", None)
@@ -2763,11 +2908,14 @@ def print_zero(pattern, settings, shape, results):
         config += f", CUDA_DEVICE_MAX_CONNECTIONS={os.environ.get('CUDA_DEVICE_MAX_CONNECTIONS')}"
     ffn = (f"{shape['experts']} experts of intermediate {shape['fe']}, top {shape['top_k']}" if "experts" in shape
            else f"intermediate {shape['f']}")
+    if shape.get("fs"):
+        ffn += f", shared experts of intermediate {shape['fs']}{' with a gate' if shape.get('shared_gate') else ''}"
     parallelism = next((res["parallelism"] for res in results.values()
                         if isinstance(res, dict) and res["parallelism"]), None)
     groups = f" in groups of {parallelism}" if parallelism else ""
     print(f"{pattern} over {ranks} ranks{groups}, {args.layers} layers of {args.model} (hidden {shape['h']}, {ffn}, "
-          f"{shape['heads']} heads, {shape['kv']} KV heads of {shape['hd']}), bf16, with {config} "
+          f"{shape['heads']} heads, {shape['kv']} KV heads of {shape['hd']}), bf16, "
+          f"{'no ' if args.no_activation_checkpointing else ''}activation checkpointing, with {config} "
           f"({trial_desc()}):\n")
     for tokens, res in results.items():
         if not isinstance(res, dict):
@@ -2802,8 +2950,9 @@ def print_zero(pattern, settings, shape, results):
         heads = [("phase", ""), RESULT_HEADS[0]] + [("bubble", "")] * bubbles + RESULT_HEADS[1:]
         print("\n".join(format_table(None, heads, rows, "<" + ">" * (len(heads) - 1))))
         tflops = lambda t: f"{res['flops'] / t / 10**12:.0f}"
+        recompute = "" if args.no_activation_checkpointing else ", counting the recomputed forward"
         print(f"\nThe compute alone runs at {tflops(times['compute'][3])} TFLOPS, and at "
-              f"{tflops(times['overlapped'][3])} TFLOPS of step time overlapped.")
+              f"{tflops(times['overlapped'][3])} TFLOPS of step time overlapped{recompute}.")
         if bubbles:
             compute, bubble = times["compute"][3], times["bubble"][3]
             p, v, m = settings["pp"], settings["virtual_stages"], settings["micro_batches"]
@@ -3092,6 +3241,7 @@ def parse_args():
     parser.add_argument("--model", default="llama-3.1-8b", help=f"the layer shape: a preset ({', '.join(MODEL_PRESETS)}), a config.json, or a Hugging Face Hub model name, whose config.json is downloaded")
     parser.add_argument("--tokens", default="8192", help="tokens per rank per step - per tensor-parallel group with tp - comma separated for several, e.g. 4096,16384")
     parser.add_argument("--seqlen", type=int, default=None, help="the sequence length the tokens are split into, which sets the attention's cost (default: one sequence of all the tokens)")
+    parser.add_argument("--no-activation-checkpointing", action="store_true", help="keep each layer's activations from its forward for its backward, instead of keeping only its input and recomputing its forward at the start of its backward, as full activation checkpointing does - in the model-parallel patterns the recompute repeats the forward's collectives")
     parser.add_argument("--layers", type=int, default=8, help="the layers of a step - enough for the layers in the middle to reach the steady state, in which one layer's collectives overlap with another's compute")
     parser.add_argument("--num-iterations", type=int, default=10, help="the trials of each kind - compute alone, comm alone, and both")
     parser.add_argument("--num-warmup-iterations", type=int, default=3, help="the warmup trials of each kind")

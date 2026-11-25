@@ -654,19 +654,21 @@ Notes:
 - ZeRO-1 reduces only in the last micro-batch's backward and ZeRO-2 in each one's, while ZeRO-3 and FSDP2 gather the weights anew in each micro-batch.
 - Gradients reduced in fp32 double the bytes of the gradient reductions.
 
-The model-parallel patterns send activations, so the payload is in `A` = `micro_batch_size * seqlen * hidden_size * 2` bytes, where `seqlen` is the full sequence length under TP, Megatron-LM SP, EP and PP, and the rank's share of it, `seqlen/sp` or `seqlen/cp`, under Ulysses and CP:
+The model-parallel patterns send activations, so the payload is in `A` = `micro_batch_size * seqlen * hidden_size * 2` bytes, where `seqlen` is the full sequence length under TP, Megatron-LM SP, EP and PP, and the rank's share of it, `seqlen/sp` or `seqlen/cp`, under Ulysses and CP. The counts are with full [activation checkpointing](../performance/README.md#gradient-checkpointing), which training on long sequences needs to fit in memory: each layer's backward starts by running its forward again, and the forward's collectives with it:
 
-| Pattern                | Forward                                           | Backward                                               | `A`s sent<br>per layer         |
-| :--------------------- | :------------------------------------------------ | :----------------------------------------------------- | -----------------------------: |
-| TP (Megatron-LM)       | 2 all-reduces                                     | 2 all-reduces                                          |                              8 |
-| SP (Megatron-LM)       | 2 all-gathers, 2 reduce-scatters                  | 4 all-gathers, 2 reduce-scatters                       |                             10 |
-| SP (DeepSpeed-Ulysses) | 4 all-to-alls: q, k, v and attention's output     | 4 all-to-alls                                          |                              8 |
-| CP (ring attention)    | k and v, `cp-1` times                             | k and v, `cp-1` times, and their gradients, `cp` times |                       `6*cp-4` |
-| EP                     | 2 all-to-alls per MoE layer: dispatch and combine | 2 all-to-alls per MoE layer                            |                      `4*top_k` |
-| PP                     | 1 send per stage boundary                         | 1 send per stage boundary                              | 2 per boundary per micro-batch |
+| Pattern                | Forward                                           | Backward,<br>with its forward recomputed                                                         | `A`s sent<br>per layer         |
+| :--------------------- | :------------------------------------------------ | :----------------------------------------------------------------------------------------------- | -----------------------------: |
+| TP (Megatron-LM)       | 2 all-reduces                                     | the forward's 2 all-reduces again, then 2 all-reduces                                            |                             12 |
+| SP (Megatron-LM)       | 2 all-gathers, 2 reduce-scatters                  | the forward's 2 all-gathers and 2 reduce-scatters again, then 4 all-gathers, 2 reduce-scatters   |                             14 |
+| SP (DeepSpeed-Ulysses) | 4 all-to-alls: q, k, v and attention's output     | the forward's 4 all-to-alls again, then 4 all-to-alls                                            |                             12 |
+| CP (ring attention)    | k and v, `cp-1` times                             | k and v, `cp-1` times for the forward again, then `cp-1` times, and their gradients, `cp` times  |                       `8*cp-6` |
+| EP                     | 2 all-to-alls per MoE layer: dispatch and combine | the forward's 2 all-to-alls per MoE layer again, then 2 all-to-alls per MoE layer                |                      `6*top_k` |
+| PP                     | 1 send per stage boundary                         | 1 send per stage boundary                                                                        | 2 per boundary per micro-batch |
 
 Notes:
 
+- Without activation checkpointing the backward doesn't run the forward again, and sends what the Forward column sends once less: 8 `A`s per layer for TP and Ulysses, 10 for Megatron-LM SP, `6*cp-4` for CP and `4*top_k` for EP. PP sends the same either way, as each stage keeps the activations it received and recomputes from them.
+- Activation checkpointing doesn't change the data-parallel table: ZeRO-3 and FSDP2 (ZeRO-3 mode) recompute each layer with the weights they gather for its backward anyway, and FSDP2 (ZeRO-2 mode) with the ones it kept from the forward.
 - Megatron-LM SP's 2 extra all-gathers in backward gather again the LayerNorm output it keeps only a share of, as [Megatron-LM's SP](#megatron-lms-sp) explains.
 - With grouped-query attention, k and v are smaller than `A` by the ratio of key-value heads to query heads, which makes Ulysses and CP send less.
 - CP's gradients of k and v take one more step than k and v, back to the rank that holds them.
