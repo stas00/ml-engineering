@@ -985,7 +985,7 @@ For the baseline prices it should be easy to find a few good sites that provide 
 
 Also Lantern Works tracks [on-demand GPU cloud rental prices](https://thelanternworks.com/gpu/price-comparison/) across multiple providers.
 
-If you're a researcher or an early startup, free and funded routes (national allocations, research credits, startup programmes) can beat any discount. [ComputeFinder](https://computefinder.net/free-compute) lists free and funded compute programmes with eligibility and links to the official pages.
+If you're a researcher or an early startup, free and funded routes (national allocations, research credits, startup programmes) can beat any discount. [ComputeFinder](https://computefinder.net/free-compute) lists free and funded compute programmes with eligibility and links to the official pages. Before you apply, read the terms as carefully as the eligibility. Free and funded routes often come with publication or open-results requirements, and the data and IP terms, reporting obligations and credit expiry all vary. Check what you would owe in return before you commit work to it.
 
 When shopping for a solution please remember that it's not enough to rent the most powerful accelerator. You also need fast [intra-node](../../network/README.md#intra-node-networking) and [inter-node](../../network/README.md#inter-node-networking) connectivity and sufficiently fast [storage](../../storage) - without which the expensive accelerators will idle waiting for data to arrive and you could be wasting a lot money and losing time.
 
