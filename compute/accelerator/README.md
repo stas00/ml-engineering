@@ -981,9 +981,11 @@ If your company has venture capital investors - it could help a lot to mention t
 
 Tier 2 clouds are likely to give better prices than Tier 1. Tier 1 as of 2026-08 is AWS, OCI, Azure and GCP.
 
-For the baseline prices it should be easy to find a few good sites that provide an up-to-date public price comparisons across clouds - just search for something like [cloud GPU pricing comparison](https://www.google.com/search?q=cloud+gpu+pricing+comparison). Some good starting points: [vast.ai](https://cloud.vast.ai/create/) and specifically for clusters [gpulist.ai](https://gpulist.ai).
-
-Also Lantern Works tracks [on-demand GPU cloud rental prices](https://thelanternworks.com/gpu/price-comparison/) across multiple providers.
+For the baseline prices it should be easy to find a few good sites that provide an up-to-date public price comparisons across clouds - just search for something like [cloud GPU pricing comparison](https://www.google.com/search?q=cloud+gpu+pricing+comparison). Some good starting points: 
+- Direct rent: [vast.ai](https://cloud.vast.ai/create/), [gpulist.ai](https://gpulist.ai).
+- Price aggregators:
+   * Global (USD): [Lantern Works](https://thelanternworks.com/gpu/price-comparison/)
+   * India (INR): [GPU Desk](https://gpudesk.in/)
 
 If you're a researcher or an early startup, free and funded routes (national allocations, research credits, startup programmes) can beat any discount. [ComputeFinder](https://computefinder.net/free-compute) lists free and funded compute programmes with eligibility and links to the official pages. Before you apply, read the terms as carefully as the eligibility. Free and funded routes often come with publication or open-results requirements, and the data and IP terms, reporting obligations and credit expiry all vary. Check what you would owe in return before you commit work to it.
 
