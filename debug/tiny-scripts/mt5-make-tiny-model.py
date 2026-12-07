@@ -15,7 +15,7 @@
 # limitations under the License.
 
 # This script creates a smallish random model, with a few layers to test things like MP/PP, where
-# tiny and tiner models are too too small
+# tiny and tinier models are too too small
 #
 # It will be used then as "stas/mt5-tiny-random"
 

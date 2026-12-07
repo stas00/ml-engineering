@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 
-# printflock allows one to print in a non-interleaved fashion when printing from multiple procesess.
+# printflock allows one to print in a non-interleaved fashion when printing from multiple processes.
 # Typically this only the issue within a single node. When processes from different nodes print their
 # output it doesn't get interleaved.
 #
