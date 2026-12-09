@@ -760,7 +760,7 @@ which would be insignificant comparatively to the compute time, especially if so
 
 Also the DeepSpeed team empirically [benchmarked a 176B model](https://github.com/deepspeedai/DeepSpeed/issues/2928#issuecomment-1463041491) on 384 V100 GPUs (24 DGX-2 nodes) and found that:
 
-1. With 100Gbps IB, we only have <20TFLOPS per GPU (bad)
+1. With 100Gbps IB, we only have under 20TFLOPS per GPU (bad)
 2. With 200-400Gbps IB, we achieve reasonable TFLOPS around 30-40 per GPU (ok)
 3. For 800Gbps IB, we reach 40+TFLOPS per GPU (excellent)
 

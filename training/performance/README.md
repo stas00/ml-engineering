@@ -67,7 +67,7 @@ Practically though, due to disk IO, communications and copying data from the GPU
 
 footnote: in 2023 the invention of flash attention and other techniques have pushed the bar to more than 50%.
 
-When we first started tuning things up we were at <100TFLOPS and a few weeks later when we launched the training we managed to get 150TFLOPS.
+When we first started tuning things up we were at under 100TFLOPS and a few weeks later when we launched the training we managed to get 150TFLOPS.
 
 The important thing to notice here is that we knew that we can't push it further by much and we knew that there was no more point to try and optimize it even more.
 

@@ -476,7 +476,7 @@ Cross-chapter:
 5. Re-check this periodically across the whole book and fix any drift. Spaced forms reappear as new material is added, and `TFLOPS` was historically spaced in most chapters, so it drifts first.
 6. When fixing units inside a script, change the code and any captured output in the same pass so the two continue to agree. Prose chapters may be fixed independently of scripts.
 7. After changing a unit inside a table, restore vertical pipe alignment and re-shrink the affected columns as required by `Table ordering and source layout`.
-8. "N times or more" is written `2x+`, never `≥2×` or `>=2x`: "this is wrong style, we don't use this here, we use "and the 2x+ speedup"" (user, 2026-12-09, about `insights/when-to-upgrade-gpus/README.md:119`). Grep for `≥` and `>=` before a number with `×` or `x` when reviewing a chapter.
+8. A comparison sign compares two things: `TP>1`, `GAS>1`, `NCCL>=2.28`, `CUDA >= 10.2` are correct, "same with all other comparing a to b" (user, 2026-12-09). What's wrong is a sign used as a prefix on a quantity to mean "or more": "N times or more" is written `2x+`, never `≥2×`: "this is wrong style, we don't use this here, we use "and the 2x+ speedup"" (user, 2026-12-09, about `insights/when-to-upgrade-gpus/README.md:119`). `~` for "about" is fine: "`~` is fine, I said no to > and such other markup" (user, 2026-12-09). The same goes for `>1T params`, written `1T+ params`: ">1T is the one that should be fixed" (user, 2026-12-09, `compute/accelerator/README.md:1053`).
 
 ## Validating torch-dist-bench against nccl-tests
 
