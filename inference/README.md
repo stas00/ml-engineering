@@ -99,9 +99,9 @@ Examples:
 
 1 token Meta-Llama-3.1-8B in bf16 will need: `2 (bf16 bytes) * 2 (keys+values) * 32 (num_hidden_layers) * 4096 (hidden_size) * 8 (num_key_value_heads) / 32 (num_attention_heads)  / 10**6 = 0.131MB`. This model uses GQA so it uses 1/4th of the vanilla MHA.
 
-A batch size of 1 of 1024 tokens will need `0.131*1024 = ~134MB`.
+A batch size of 1 of 1Ki tokens will need `0.131*1024 = ~134MB`.
 
-A batch size of 128 of 1024 tokens each will need `0.131*1024*128 / 10**3 = ~17.2GB`.
+A batch size of 128 of 1Ki tokens each will need `0.131*1024*128 / 10**3 = ~17.2GB`.
 
 The KV cache for Meta-Llama-3.1-8B would have taken 4x more memory per token if it were to use MHA, 8x less memory if it were to use MQA. It's easy to see why from the MHA/GQA/MQA/MLA diagram further below.
 

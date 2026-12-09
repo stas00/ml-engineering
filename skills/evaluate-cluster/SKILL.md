@@ -152,17 +152,54 @@ After the eval venv exists (loop step 2), add one more cheap check **before** GP
 
 0. **Preflight.** Fill the checklist. Ask for what’s missing (hostfile with peer IPs is required for **≥2 nodes**; 1 node needs no hostfile). **Stop until the user answers.** Then, if ≥2 nodes, run the SSH/TCP reachability probes. Do not start the isolated install or any long bench until that passes (1-node evals skip the probes and skip inter-node entirely).
 1. Dump environment (below) into the report draft.
-2. Isolated venv on the **newest** released torch (do **not** mutate or benchmark the node’s preinstalled Python).
+2. Isolated venv on the **newest** released torch (do **not** mutate or benchmark the node’s preinstalled Python). Build it in the background and run DCGM and the local `fio-scan` meanwhile (see **Run what is ready, don't wait**).
 3. If ≥2 nodes: CPU gloo 1-process-per-node across the hostfile (connectivity + rdzv). Fix `is_host` / `local_addr` here if needed. **Skip this step on 1 node.**
 4. Connectivity: `torch-distributed-gpu-test.py` — one process per GPU; ranks must see each other and complete a collective. **The scope is whatever you launch it on**: across all nodes it is an inter-node check, on a single node it is only intra-node. With **≥2 nodes, run it across all of them** — a 1-node run does not test the fabric and must never be labelled inter-node.
-5. **Compute:** the lemon GEMM first, on **every GPU of every given node** — it takes seconds and is a gate: a dead or grossly slow card stops the Compute phase there (see **Lemon GEMM**). Then `dcgmi diag -r 2` (hardware health), `mamf-finder-all-gpus.py` (one GPU at a time while every other GPU runs a continuous matmul), then, after 2 minutes with every GPU idle, `gpu-straggler-finder.py` on all of them at once.
-6. **Network:** intra-node `torch-dist-bench.py --collectives all --separate-tables` — all-reduce bandwidth plus the per-call latency of every collective, in one run. Then, if **≥2 nodes**, the same on **all** of them (not a fixed 4). If **1 node**, stop after intra-node — no Inter-node heading.
-7. **Storage:** `fio-scan` on local disk and on every unique shared partition (one per type and size, see **Storage**). With ≥2 nodes, on each partition scanned, a 1 GiB `dd` from node0 alone and then from every given node at once; skip the `dd` on 1 node.
-8. Write `reports/<cluster>-<YYYY-MM-DD-HHMM>.md` next to this skill (or in the working directory), with `reports/raw-<name>/` beside it and **plots inlined**. Write it for a reader who knows nothing you learned on the node: every tool and term gets defined where it is first used. End with **## Findings**, split into **### Healthy subsystems**, **### Underperforming subsystems**, and **### Needs operator input** — the last for subsystems measured cleanly but with no known target to judge them against; keep only the headings that have bullets. Compute may use % of official TFLOPS. Intra-node all-reduce may use % of NVLink spec (note NVLS). Latency has no vendor target, so it goes under **Needs operator input** (see **Latency**). Storage: measured vs vendor advertised. **Never** flag multi-node all-reduce as “X% of NIC / rail spec.” Do not repeat the tables.
+5. **Compute:** the lemon GEMM first, on **every GPU of every given node** — it takes seconds and is a gate: a dead or grossly slow card stops the Compute phase there (see **Lemon GEMM**). Then `dcgmi diag -r 2` (hardware health), `mamf-finder-all-gpus.py` (one GPU at a time while every other GPU runs a continuous matmul), then, after 2 minutes with every GPU idle, `gpu-straggler-finder.py` on all of them at once. When the venv isn't ready yet, `dcgmi diag -r 2` goes first, as it needs no torch; the lemon GEMM then gates the 2 passes after it.
+6. **Network:** intra-node `torch-dist-bench.py --collectives all --separate-tables` — all-reduce bandwidth plus the per-call latency of every collective, in one run. Then, if **≥2 nodes**, the same on **all** of them (not a fixed 4). If **1 node**, no inter-node run and no Inter-node heading. Then the slow-link pass (see **Slow links**): `nvbandwidth` on every node, and with ≥2 nodes `ib_write_bw` between them, or its NCCL form where there is no verbs device.
+7. **Storage:** `fio-scan` on local disk and on every unique shared partition (one per type and size, see **Storage**). With ≥2 nodes, on each partition scanned, a 1 GiB `dd` from node0 alone and then from every given node at once; skip the `dd` on 1 node. Storage starts with the install, in its own lane, not after the Network step.
+8. Write `reports/<cluster>-<YYYY-MM-DD-HHMM>.md` next to this skill (or in the working directory), with `reports/raw-<name>/` beside it and **plots inlined**. Write it for a reader who knows nothing you learned on the node: every tool and term gets defined where it is first used. End with **## Findings**, split into **### Healthy subsystems**, **### Underperforming subsystems**, and **### Needs operator input** — the last for subsystems measured cleanly but with no known target to judge them against; keep only the headings that have bullets. Compute may use % of official TFLOPS. Intra-node all-reduce may use % of NVLink spec (note NVLS). Latency has no vendor target, so it goes under **Needs operator input** (see **Latency**). Storage: measured vs vendor advertised. Links: each link vs its peers, as **Slow links** says. **Never** flag multi-node all-reduce as “X% of NIC / rail spec.” Do not repeat the tables.
 9. **Clear the scratch you created** (see **Leave the filesystems as you found them**) — before the summary, not after the user notices.
 10. **Close-out:** **ask the user** to address each one, including every **Needs operator input** bullet — those are open questions addressed to them, and the eval stays unfinished until they supply the figures or say to drop it. For every gap: quote it, then give a **proposed plan of action** (commands, launcher, package, node count, or “accept and leave as-is”). Do not treat the eval as finished until they pick a plan, you execute it, or they explicitly accept the gap. If there are no Gaps sections, say the eval is complete.
 
 Start the GPU performance pass, the lemon GEMM and `gpu-straggler-finder.py` only on a node with no other compute processes in `nvidia-smi`; abort if one appears. During `mamf-finder-all-gpus.py`, a python process on every GPU is the script's own matmul and is expected.
+
+### Run what is ready, don't wait
+
+The loop's numbers are the order of the report, not one queue. Many steps need nothing from the ones before them, and the slow ones - the venv install, `dcgmi diag -r 2` (about 10 minutes), `mamf-finder-all-gpus.py` (about 9), `fio-scan` (about 19 per mount) - add up to an hour or more when each waits for the last.
+
+**Start every build first, and evaluate with the tools that need no build while they run.** Once preflight passes and the host packages are in (a minute or two), start in the background everything that has to be built or installed: the eval venv with torch, and any tool built from source. Then, without waiting for any of them, run what needs no build: the environment dump (all but its torch lines), `dcgmi diag -r 2`, `fio-scan` and the `dd` writes, and the NVLink and NIC counters. The torch-based passes start as soon as the venv is ready.
+
+Each node has 3 lanes. Within a lane one thing runs at a time, in this order; the lanes run side by side:
+
+| lane    | what runs, in order                                                                                                                                                                                                  | can start once         |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| install | host packages; then, in the background, the eval venv with torch, and the tools built from source: `nvbandwidth`, `perftest`                                                                                          | preflight passed       |
+| GPU     | `dcgmi diag -r 2`; the lemon GEMM; `mamf-finder-all-gpus.py`; `gpu-straggler-finder.py`; the gloo check and `torch-distributed-gpu-test.py`; `torch-dist-bench.py` intra-node, then inter-node; `nvbandwidth`, then, with ≥2 nodes, `ib_write_bw` | DCGM's package; the venv for the torch passes; the `nvbandwidth` and `perftest` builds for the link passes |
+| storage | `fio-scan` on local disk, then on each shared partition to scan; the `dd` writes                                                                                                                                     | `fio` installed        |
+
+- **Host packages before the builds:** `fio`, `pdsh`, `rdma`, DCGM and the build dependencies come from them. While pip downloads torch, the GPU lane runs `dcgmi diag -r 2` on every node at once and the storage lane `fio-scan` on local disk.
+- **One GPU pass at a time:** two passes on the same GPUs measure each other. DCGM needs no torch, so it is the GPU lane's first pass while the venv builds. The lemon GEMM still gates `mamf-finder-all-gpus.py` and `gpu-straggler-finder.py`; it doesn't have to precede DCGM, which fails a dead card on its own.
+- **Storage beside the passes that use only the GPUs:** the install, DCGM, the lemon GEMM and `mamf-finder-all-gpus.py`. Keep it off `gpu-straggler-finder.py` and `torch-dist-bench.py`, whose timings a busy CPU delays, and - when the shared filesystem runs over the GPU fabric (Lustre or GPFS over InfiniBand or EFA; `findmnt` and `lfs df` tell) - off every inter-node pass. If a scan is still running when the GPU lane reaches one of these, let the GPU lane wait for that scan to end rather than stop it midway, and start the next scan after the pass.
+- **Builds and `pip install` take every core,** so keep them off `gpu-straggler-finder.py` and `torch-dist-bench.py` too. A slow build is a reason to run something from another lane, never to sit idle.
+- **Every node at once:** run each per-node pass on all nodes together with `pdsh`, as `mamf-finder-all-gpus.py` already runs.
+- **A background job fails silently.** Send each one's output to its own log, keep its PID, and check that it exited 0 before using its output.
+- **Write each report section as its pass ends,** not all at the end.
+
+```bash
+# install lane: in the background, right after the host packages
+( python3 -m venv "$EVAL_VENV" && "$EVAL_VENV/bin/pip" install -U pip && "$EVAL_VENV/bin/pip" install torch \
+    --index-url https://download.pytorch.org/whl/cu130 && "$EVAL_VENV/bin/pip" install numpy packaging \
+    nvidia-ml-py matplotlib ) > venv-build.log 2>&1 &
+VENV_PID=$!
+# storage lane
+./fio-scan "$NVME_PATH" > fio-local.console 2>&1 &
+FIO_PID=$!
+# GPU lane, meanwhile
+pgrep -x nv-hostengine >/dev/null || sudo -n nv-hostengine; sleep 3
+dcgmi diag -r 2 | tee dcgm-diag-r2.txt
+wait $VENV_PID || { echo "venv build failed"; tail -20 venv-build.log; }
+```
 
 ## Leave the filesystems as you found them
 
@@ -198,9 +235,14 @@ Find the newest PyTorch, do not assume a version from memory:
 python3 -m venv "$EVAL_VENV"   # python3 -V >= 3.12, else python3.12; $HOME/venvs/cluster-eval, or shared FS so every node sees it
 "$EVAL_VENV/bin/pip" install -U pip
 "$EVAL_VENV/bin/pip" index versions torch --index-url https://download.pytorch.org/whl/cu130   # -> LATEST: x.y.z
-"$EVAL_VENV/bin/pip" install torch numpy packaging nvidia-ml-py matplotlib \
+"$EVAL_VENV/bin/pip" install torch \
   --index-url https://download.pytorch.org/whl/cu130
+"$EVAL_VENV/bin/pip" install numpy packaging nvidia-ml-py matplotlib
+"$EVAL_VENV/bin/python" -c \
+  'import torch; print(torch.__version__, torch.version.cuda)'
 ```
+
+Install torch on its own: the PyTorch index has no `nvidia-ml-py`, so one command fails, and `--extra-index-url` lets pip take a newer torch from PyPI built for a newer CUDA (2.15.0 for CUDA 13.2 on a CUDA 13.0 driver).
 
 Pick the `cuNNN` index matching the driver (`nvidia-smi`); try the highest one the driver supports and fall back if it 404s. The newest PyTorch on PyPI or on a higher `cuNNN` index can be built for a newer CUDA than the driver runs — a driver for CUDA 13.0 found torch 2.15.0 built only for CUDA 13.2 and 13.4, and 2.14.1 the newest on `cu130` — so never install from those; the newest on the driver's index is the one. Record in the report the installed version **and** that it was the latest on that index at eval time. If the newest wheel cannot be used (driver too old, no matching index), say so in Gaps with the version you settled for — do not quietly benchmark an old torch.
 
@@ -214,7 +256,7 @@ Debian/Ubuntu:
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y infiniband-diags fio iproute2 rdma-core pdsh
+sudo apt-get install -y infiniband-diags fio iproute2 rdma-core pdsh libpci-dev
 # DCGM is not in Ubuntu — NVIDIA CUDA repo (after cuda-keyring). Match CUDA major from nvidia-smi:
 #   CUDA_VERSION=$(nvidia-smi | sed -E -n 's/.*CUDA Version: ([0-9]+)[.].*/\1/p')
 #   apt-get install -y --install-recommends datacenter-gpu-manager-4-cuda${CUDA_VERSION}
@@ -223,7 +265,7 @@ sudo apt-get install -y infiniband-diags fio iproute2 rdma-core pdsh
 RHEL/Rocky:
 
 ```bash
-sudo dnf install -y infiniband-diags fio iproute rdma-core pdsh
+sudo dnf install -y infiniband-diags fio iproute rdma-core pdsh pciutils-devel
 # DCGM: NVIDIA CUDA repo, then datacenter-gpu-manager-4-cuda${CUDA_VERSION} (CUDA major from nvidia-smi).
 ```
 
@@ -234,6 +276,7 @@ sudo dnf install -y infiniband-diags fio iproute rdma-core pdsh
 | `rdma`   | `iproute2` (+ `rdma-core`)                                      | `rdma link`                                                                                                    |
 | `pdsh`   | `pdsh`                                                          | DeepSpeed multi-node launcher / torchrun helper                                                                |
 | `dcgmi`  | `datacenter-gpu-manager-4-cudaN` (NVIDIA CUDA repo, not distro) | `dcgmi diag -r 2` hardware health                                                                              |
+| `ib_write_bw` | built from `perftest`, whose `configure` needs `libpci-dev` (`pciutils-devel` on RHEL) | slow links between nodes (see **Slow links**)                                                   |
 
 If apt/dnf is blocked, record that in Gaps and fall back to `/sys/class/infiniband/*/ports/*/rate` + `nvidia-smi topo` — that is a last resort, not the default.
 
@@ -291,10 +334,11 @@ One node is the minimum; extra nodes in parallel if you already have them. Repor
 `mamf-finder-all-gpus.py` — one GPU at a time, while every other GPU of the node runs a continuous bf16 matmul that holds it at its power limit, as in a real workload:
 
 ```bash
-OUT_DIR=mamf "$PY" mamf-finder-all-gpus.py --dtype bfloat16 > mamf-all.console 2>&1
+OUT_DIR=mamf-$(hostname -s) "$PY" mamf-finder-all-gpus.py \
+  --dtype bfloat16 > mamf-all-$(hostname -s).console 2>&1
 ```
 
-On 8 H200s it took about 4.5 minutes; on 8 B200s, 9.5 minutes, every node at once.
+On 8 H200s it took about 9 minutes; on 8 B200s, 9.5 minutes, every node at once.
 
 1. GPU0 runs the full `--search auto`: MAMF and MSMF with their shapes (`mamf/gpu0.txt`, whose `Tried N shapes` line gives the search size).
 2. Each other GPU in turn measures GPU0's MAMF and MSMF shapes only (`mamf/gpu<N>.txt`); that is much shorter than a search.
@@ -314,7 +358,7 @@ A `hotter than the coolest GPU` warning names a GPU whose MSMF window ran 15°C 
 
 An under-performing GPU, a **straggler**, works correctly but runs slower than its peers, and in any synchronous job — training, or inference with tensor, expert or pipeline parallelism — every GPU waits for it at each collective. It passes DCGM, and the GPU performance pass can miss it: a B200 that made a training step 3–5% slower than its 7 siblings, only some of the time, had a MAMF and MSMF within 1–2% of its node's median, as both report a GPU's best stretch. Two passes, both on every GPU of every given node, **not** MAMF:
 
-1. **Lemon GEMM** — seconds, run first in the Compute phase, before DCGM and the GPU performance pass: a gate for a dead or grossly slow card. Its section stays here in the report.
+1. **Lemon GEMM** — seconds, run first in the Compute phase, before DCGM and the GPU performance pass (after DCGM when DCGM ran while the venv built): a gate for a dead or grossly slow card. Its section stays here in the report.
 2. **[`gpu-straggler-finder.py`](https://github.com/stas00/ml-engineering/blob/master/compute/accelerator/benchmarks/gpu-straggler-finder.py)** — the verdict, run last: a straggler is a few percent slow, only some of the time, which one fixed matmul with idle siblings doesn't show.
 
 The 3 passes overlap but answer different questions: the GPU performance pass measures whether the GPU model delivers its spec, in absolute TFLOPS; the straggler finder compares each GPU with its peers, so it would call 32 GPUs that are all 20% under spec healthy; the lemon GEMM finds in seconds what would otherwise surface only 15 minutes later, as a failed MAMF or finder run.
@@ -337,7 +381,7 @@ Passing the gate doesn't clear a GPU: on 4 nodes of 8× B200 the GPU the finder 
 
 #### Stragglers
 
-`gpu-straggler-finder.py` runs 4 workloads on every GPU of every node at once, with no communication between the GPUs while it times them: a Llama-3.1-8B training step (its 32 decoder layers on one 8192-token sequence, forward and backward, each step followed by a 100 ms idle) for 60 s, then for 30 s each a back-to-back matmul (8192³ bf16), a device-to-device `cudaMemcpy` and a kernel adding 2 HBM buffers into a third. It cuts each workload into 2 s windows and divides every GPU's time by its node's median GPU's in the same window, and compares each node's median GPU with the median node's. `pip install nvidia-ml-py` in the eval venv first, for its clock, power and temperature columns; without it only the timings are reported.
+`gpu-straggler-finder.py` runs 4 workloads on every GPU of every node at once, with no communication between the GPUs while it times them: a Llama-3.1-8B training step (its 32 decoder layers on one 8Ki-token sequence, forward and backward, each step followed by a 100 ms idle) for 60 s, then for 30 s each a back-to-back matmul (8192³ bf16), a device-to-device `cudaMemcpy` and a kernel adding 2 HBM buffers into a third. It cuts each workload into 2 s windows and divides every GPU's time by its node's median GPU's in the same window, and compares each node's median GPU with the median node's. `pip install nvidia-ml-py` in the eval venv first, for its clock, power and temperature columns; without it only the timings are reported.
 
 On ≥2 nodes, set up first, from the shared directory the scripts are in. `MASTER_ADDR`, `HOSTS` and `HOSTFILE` are the ones from **Inter-node reachability**; in a new shell, derive them again the same way.
 
@@ -387,7 +431,7 @@ pdsh -w "$HOSTS" "cd $EVAL && GLOO_SOCKET_IFNAME=$GLOO_IFACE $PY -m torch.distri
   --hostfile-to-sort $EVAL/hostfile" > straggler-repeat3.console 2>&1
 ```
 
-On 1 node: `sleep 120; "$PY" gpu-straggler-finder.py --unflagged-rows -1 --repeat 3 --repeat-idle 120 --json straggler-repeat3.json > straggler-repeat3.console 2>&1`. Copy both files into `raw/`. Instead of a banner per run it prints one, `Stragglers Found in 3 Runs:` with the GPUs flagged in all 3 and in some, or `No Stragglers Found in 3 Runs`. Its "in some" also counts the GPUs that were only slower than in their own fastest run, and its "all 3" leaves out the first run, so take the 4-run verdict from `straggler.json` and `straggler-repeat3.json` together. Its sorted hostfile ranks each node by its slowest of the 3 repeat runs and overwrites `$EVAL/hostfile-fast-to-slow`; copy it over the one in `raw/`. A GPU or node is under-performing only if it was flagged in **all 4** runs, in the same workload; report it in **Findings** as described there. One flagged in some of the runs goes in this section only, in one sentence with the runs it was flagged in and its numbers in each. On 4 nodes of 8× B200 a GPU 3.3% slow in the matmul alone, at the lowest matmul clock of the 32 under the power cap and normal in the step, was flagged in 2 runs of 4.
+On 1 node: `sleep 120; "$PY" gpu-straggler-finder.py --unflagged-rows -1 --repeat 3 --repeat-idle 120 --json straggler-repeat3.json > straggler-repeat3.console 2>&1`. Copy both files into `raw/`. Instead of a banner per run it prints one, `Stragglers Found in 3 Runs:` with the GPUs flagged in all 3 and in some, or `No Stragglers Found in 3 Runs`. Its "in some" also counts the GPUs that were only slower than in their own fastest run, and its "all 3" leaves out the first run and counts a GPU flagged in any workload, so take the 4-run verdict from the per-run lines of `straggler.json` and `straggler-repeat3.json` together, workload by workload. Its sorted hostfile ranks each node by its slowest of the 3 repeat runs and overwrites `$EVAL/hostfile-fast-to-slow`; copy it over the one in `raw/`. A GPU or node is under-performing only if it was flagged in **all 4** runs, in the same workload; report it in **Findings** as described there. One flagged in some of the runs goes in this section only, in one sentence with the runs it was flagged in and its numbers in each. On 4 nodes of 8× B200 a GPU 3.3% slow in the matmul alone, at the lowest matmul clock of the 32 under the power cap and normal in the step, was flagged in 2 runs of 4.
 
 - A run that stops early or prints `inf or NaN` is a dead or broken card: name it from the console and put it under **Underperforming subsystems**.
 - `stall` lines name windows in which all of a node's GPUs slowed at once, which the comparisons leave out; report them per node, as they slow a job too, but they are not a GPU's fault.
@@ -403,7 +447,7 @@ On 1 node: `sleep 120; "$PY" gpu-straggler-finder.py --unflagged-rows -1 --repea
   nsys export --type sqlite --output "$report.sqlite" "$report.nsys-rep"
   ```
 
-  The `GPU_METRICS` clock values in the `.sqlite` are in Hz despite the `[MHz]` in their name. Use this run for the clocks only, not for its verdict: nsys slows the GPUs unevenly, and on a node of 8× H200 that passed 4 runs without it, its step was 2% slower and 3 GPUs were flagged slow in it at +1.3-1.7%. Copy the `.nsys-rep`, the `.sqlite` and the `.console` into `raw/`; for 8 GPUs they were 0.6 GB and 19 GB, and the export took 6 minutes. If `nsys` says the GPU performance counters are in use, stop `nv-hostengine`, which DCGM may have left running, and run it again. If `nsys` isn't installed, put it in **Gaps**.
+  The `GPU_METRICS` clock values in the `.sqlite` are in Hz despite the `[MHz]` in their name. Use this run for the clocks only, not for its verdict: nsys slows the GPUs unevenly, and on a node of 8× H200 that passed 4 runs without it, its step was 2% slower and 3 GPUs were flagged slow in it at +1.3-1.7%. Copy the `.nsys-rep` and the `.console` into `raw/`; for 8 GPUs the `.nsys-rep` was 0.6 GB and the `.sqlite` 19 GB, and the export took 6 minutes. In `GPU_METRICS`, GPU k's `GPC Clock Frequency` is the smallest such `typeId` plus k; read it over the timed step alone, the 60 s ending at the GPU's last `flash_bprop` kernel in `CUPTI_ACTIVITY_KIND_KERNEL`, as a percentile over the whole run mixes the step with the matmul and the memory workloads. Copy the extracted clocks into `raw/` rather than the `.sqlite`, which the `.nsys-rep` regenerates. If `nsys` says the GPU performance counters are in use, stop `nv-hostengine`, which DCGM may have left running, and run it again. If `nsys` isn't installed, put it in **Gaps**.
 
 ## Network
 
@@ -519,7 +563,7 @@ ibstat   # may print **nothing** on EFA — that is not “no fabric”; use rdm
 nvidia-smi topo -m                        # NIC legend when present
 ```
 
-Identify adapter (AWS EFA + `fi_info -p efa`, NVIDIA ConnectX-7 NDR, ConnectX-8 XDR, …) from rate + name. Rail-optimized fabrics often put **one NIC per GPU**; count `ls /sys/class/infiniband | wc -l` / GPU count and record as **inventory**, not a busbw denominator. “Rail” here means one NIC lane per GPU, not a score.
+Identify adapter (AWS EFA + `fi_info -p efa`, NVIDIA ConnectX-7 NDR, ConnectX-8 XDR, …) from rate + name. Count the NICs (`ls /sys/class/infiniband | wc -l`) and divide by the GPU count - 16 EFA NICs for 8 H200s on AWS `p5en.48xlarge`, 2 per GPU - and record NICs per GPU as **inventory**, not a busbw denominator. On a rail-optimized fabric, NIC k of every node (the NIC in the same position on each node) connects to the same leaf switch, and those NICs form rail k (see [Finding slow links](https://github.com/stas00/ml-engineering/blob/master/network/benchmarks/README.md#finding-slow-links)): a rail is a group of NICs across the nodes, not a score.
 
 **Do not score multi-node all-reduce against the NIC spec — not in the Network section, not in Findings.**
 
@@ -549,9 +593,22 @@ PyTorch runs `batch_isend_irecv` through its point-to-point path and `scatter` a
 
 One table for both scopes: `| collective | intra-node<br>median (µs) | inter-node<br>median (µs) | inter/intra<br>× |` at the smallest payload, named in the row of a collective that splits it (see below) — `<br>` inside the single header row keeps it narrow enough for PDF, which can't scroll sideways. At that payload a call's time is nearly all latency: on 8x H200 every all-reduce up to 512 KiB took 15–23 µs. **`inter/intra ×`** is the inter-node median ÷ the intra-node median of the same collective at the same payload — how many times longer a call takes once it leaves the node. Inline the `latency-collectives-…` plot of each scope.
 
-`all_gather`, `reduce_scatter`, `all_to_all`, `gather` and `scatter` split the payload across the ranks, so their tables start above 8 B — at 128 B on 8 ranks. Use the smallest payload each one ran in the 8 B columns and name it in the row, e.g. `all_gather` (128 B), rather than leaving the cell empty.
+`all_gather`, `reduce_scatter`, `all_to_all`, `gather` and `scatter` split the payload across the ranks, so their tables start above 8 B — at 128 B on 8 ranks, 512 B on 32. Use the inter-node run's smallest payload in both columns and name it in the row, e.g. `all_gather` (512 B), rather than leaving the cell empty, so that `inter/intra ×` compares the same payload.
 
 **Latency has no target.** No vendor publishes collective latency figures, so never write "% of spec" and never call latency healthy or underperforming. It goes under **Findings → Needs operator input**: a link to the latency table, not its numbers again, and what to tell the agent — the provider's expected latency for this fabric at this node count, or the path to a `torch-dist-bench.py --collectives all` console from a known-good cluster of the same fabric and node count, which the agent then compares collective by collective.
+
+### Slow links
+
+A slow link works, lets the all-reduce complete, and slows every collective that crosses it; the all-reduce's one number can't name it. Find it with the tools in [Finding slow links](https://github.com/stas00/ml-engineering/blob/master/network/benchmarks/README.md#finding-slow-links), after the all-reduce runs:
+
+1. On every node, `nvbandwidth -t device_to_device_memcpy_write_ce -t device_to_device_memcpy_read_ce`, and `nvidia-smi nvlink -s` / `-e` before and after. Build it in the eval dir (`cmake . && make`; it needs the CUDA toolkit). 1 node: this step, then steps 3 and 4 for its 2 matrices.
+2. ≥2 nodes: `ib_write_bw --use_cuda -D 10`, with the server and client commands of the book section, on every NIC of both nodes at once - a node that falls short only at full load reads normal with fewer NICs - node pairs round-robin, all pairs of a round at once, each pair both ways; NIC error counters before and after each round and rerun. Take each NIC's neighbor GPU from the GPU ↔ NIC PCIe map of **Fabric** (`raw/pcie-map.txt`), not from `nvidia-smi topo -m`, which can omit EFA NICs. EFA: `-c SRD`. No verbs device: the NCCL form of the book section, reported per GPU pair, with no NIC or rail verdict, as NCCL picks the NICs. Build `perftest` with CUDA; its `configure` needs `libpci-dev`.
+3. Compare each cell with the same cell on the other nodes (1 node: with the other cells of its node). Between nodes, compare each node's pairs with the pairs it isn't in first - a rail's median falls with a slow node on a few nodes - then each NIC result with its pair and its rail. A link inside a node 3% or more below the median of its kind, or a NIC between nodes 5% or more below, is a suspect, unless the operator gives other margins. Rerun each suspect 3 times, unless the operator gives another count - inside a node, `nvbandwidth` on its node; between nodes, its node pair without the other pairs of its round, still with every NIC of both nodes loaded. Slow in all 3 is slow, slow in some is flapping, not healthy; slow in none, but slow again in a rerun of the whole round, is a shared uplink. Place it as far as the tests show, as the book section says: cell, row/column, node; NIC, pair, node, shared uplink. 2 nodes can't tell a NIC from the path between them - say so.
+4. Copy both matrices of every node, the `ib_write_bw` (or NCCL) consoles of the rounds and the reruns, and the counter dumps into `raw/`.
+
+Build `nvbandwidth` and `perftest` in the install lane, with the venv (see **Run what is ready, don't wait**). `nvbandwidth` is a pass of the GPU lane; `ib_write_bw` is an inter-node pass, so storage stays off it when the shared filesystem runs over the same fabric.
+
+Report: `### Link benchmark` under `## Network`, after `### Latency benchmark`: the 2 matrices of each node (or the range of each cell over the nodes when no cell is a suspect), a table of each node pair's median Gb/s, sender in the row, and the counters that moved. A confirmed slow link goes to **Findings → Underperforming subsystems**: inside a node with the host and the UUIDs of its GPUs, between nodes with both nodes and, when the tests narrowed it that far, the NIC and the rail.
 
 ## Storage
 
@@ -629,7 +686,7 @@ Compute TOC links are **purpose**, tools after the dash. Do **not** use DCGM / M
 
 The connectivity test has no section of its own — its result is item 1 of the Network `### Introduction`, so that TOC line links to `#introduction-1` (the second `### Introduction` in the document). Label it by the ranks it actually ran on: **Inter-node connectivity** only if it spanned every node, otherwise **Intra-node connectivity** with the rank count.
 
-Network TOC: **All-reduce benchmark** and **Latency benchmark** — `torch-dist-bench.py`, then the rank counts (and "every collective" for the latency one). Do not drop the word **benchmark**. On 1 node only 8 ranks.
+Network TOC: **All-reduce benchmark** and **Latency benchmark** — `torch-dist-bench.py`, then the rank counts (and "every collective" for the latency one). Do not drop the word **benchmark**. On 1 node only 8 ranks. Then **Link benchmark** — `nvbandwidth` on every node, then `ib_write_bw` between every node pair (on 1 node only `nvbandwidth`; the NCCL form in place of `ib_write_bw` when that is what ran).
 
 Storage TOC: **Existing Partitions** — mount inventory. Then **Local disk IO benchmark** — `fio-scan` on `<local path>` and **Shared <product> IO benchmark** — `fio-scan` on `<shared path>[, <shared path>…]` (same shape; paths after `on`, never inside the link). Concurrent poke when ≥2 nodes: **Concurrent write shared fs benchmark** — 1 GiB `O_DIRECT` `dd` from node0 alone, then from all `<N>` nodes, on each share.
 
@@ -644,9 +701,9 @@ Example:
    2. [GPU performance benchmarks](#gpu-performance-benchmarks) — `mamf-finder-all-gpus.py`, one GPU at a time while the others run a matmul
    3. [Find underperforming GPUs](#find-underperforming-gpus) — fixed 16384³ `matmul` on every GPU, then `gpu-straggler-finder.py` on all 32 at once
 3. [Network](#network)
-   1. [Inter-node connectivity](#…) — `torch-distributed-gpu-test.py`, R ranks (label it **Intra-node connectivity** if it only ran on one node)
-   2. [All-reduce benchmark](#all-reduce-benchmark) — `torch-dist-bench.py`, 8 ranks and 32 ranks (only 8 on 1 node)
-   3. [Latency benchmark](#latency-benchmark) — `torch-dist-bench.py`, 8 ranks and 32 ranks, every collective
+   1. [All-reduce benchmark](#all-reduce-benchmark) — `torch-dist-bench.py`, 8 ranks and 32 ranks (only 8 on 1 node)
+   2. [Latency benchmark](#latency-benchmark) — `torch-dist-bench.py`, 8 ranks and 32 ranks, every collective
+   3. [Link benchmark](#link-benchmark) — `nvbandwidth` on every node, then `ib_write_bw` between every node pair (on 1 node only `nvbandwidth`)
 4. [Storage](#storage)
    1. [Existing Partitions](#existing-partitions) — mount inventory
    2. [Local disk IO benchmark](#local-disk-io-benchmark) — `fio-scan` on `/tmp`
@@ -687,7 +744,7 @@ Name × count, SM count, HBM GiB, TDP, official BF16 TFLOPS. Not a benchmark dum
 1. `dcgmi diag -r 2` — NVIDIA's own health check (software, memory, PCIe).
 2. `mamf-finder-all-gpus.py` — times many **matmul shapes** (M×N×K) on GPU0 to find the fastest, then measures the sustainable winner on every other GPU, each while all the others run a matmul; reports **MAMF** and **MSMF**, both vs the official spec.
 3. Lemon GEMM — a throwaway inline script: one fixed matmul shape (M=N=K=16384) on every GPU, to catch a dead, slow, or throttled card.
-4. `gpu-straggler-finder.py` — runs a Llama-3.1-8B training step (its 32 decoder layers, forward and backward, on one 8192-token sequence), a matmul and 2 memory-bound workloads on every GPU of every node at once, and compares each GPU with its node's median GPU in the same 2-second windows, and each node with the median node, to find a GPU that works but runs slower than its peers.
+4. `gpu-straggler-finder.py` — runs a Llama-3.1-8B training step (its 32 decoder layers, forward and backward, on one 8Ki-token sequence), a matmul and 2 memory-bound workloads on every GPU of every node at once, and compares each GPU with its node's median GPU in the same 2-second windows, and each node with the median node, to find a GPU that works but runs slower than its peers.
 
 ### Hardware health
 **Pass** (or **Fail** on named plugins/GPUs; or Gaps: no hostengine / unprivileged). Never **Pass** and **No Fail** together.
@@ -723,7 +780,7 @@ Give the winning shapes and the power and clock they ran at in the bullets, as r
 ## Network
 
 ### Introduction
-Open with a **numbered list of tools** (same shape as Compute and Storage), each explained before any number: GitHub-link [`torch-distributed-gpu-test.py`](https://github.com/stas00/ml-engineering/blob/master/debug/torch-distributed-gpu-test.py) (connectivity — one process per GPU; ranks see each other and complete a collective; say how many ranks and over how many nodes it ran, and do not call a 1-node run inter-node) and [`torch-dist-bench.py`](https://github.com/stas00/ml-engineering/blob/master/network/benchmarks/torch-dist-bench.py) — say what it sweeps (all nine collectives, payloads from 8 B to 16 GiB) and define `busbw` (bus bandwidth, what the fabric moves), `algbw` (algorithm bandwidth, what the caller sees) and the latency median and p99 (the time of one call, the slowest rank's, over up to 1000 calls) **there**, plus which rank counts it ran at. Do not write “the book” or “MLE”. Then NVLS (see Terms): in-network **all-reduce** on the NVSwitch (~30% intra / ~25% inter vs ring `busbw`); does **not** help other collectives. InfiniBand switch SHARP is a different feature. Record `NCCL_NVLS_ENABLE`: **2** = auto — the eval default if unset; **0** = force off; **1** = require NVLS (can abort if unavailable). State whether NVLS was available for intra and for inter (`NCCL_DEBUG` when you have it). Name who set the env (container image / cluster), not that you “kept” it.
+Open with a **numbered list of tools** (same shape as Compute and Storage), each explained before any number: GitHub-link [`torch-distributed-gpu-test.py`](https://github.com/stas00/ml-engineering/blob/master/debug/torch-distributed-gpu-test.py) (connectivity — one process per GPU; ranks see each other and complete a collective; say how many ranks and over how many nodes it ran, and do not call a 1-node run inter-node) and [`torch-dist-bench.py`](https://github.com/stas00/ml-engineering/blob/master/network/benchmarks/torch-dist-bench.py) — say what it sweeps (all nine collectives, payloads from 8 B to 16 GiB) and define `busbw` (bus bandwidth, what the fabric moves), `algbw` (algorithm bandwidth, what the caller sees) and the latency median and p99 (the time of one call, the slowest rank's, over up to 1000 calls) **there**, plus which rank counts it ran at. Then, for the **Link benchmark**, [`nvbandwidth`](https://github.com/NVIDIA/nvbandwidth) (the copy bandwidth between every pair of GPUs of a node) and, with ≥2 nodes, `ib_write_bw` from [`perftest`](https://github.com/linux-rdma/perftest) (the RDMA - remote direct memory access - write bandwidth of each NIC to the matching NIC of another node, into GPU memory), or, without a verbs device, its NCCL form with `torch-dist-bench.py` (per GPU pair, with NCCL picking the NICs). Do not write “the book” or “MLE”. Then NVLS (see Terms): in-network **all-reduce** on the NVSwitch (~30% intra / ~25% inter vs ring `busbw`); does **not** help other collectives. InfiniBand switch SHARP is a different feature. Record `NCCL_NVLS_ENABLE`: **2** = auto — the eval default if unset; **0** = force off; **1** = require NVLS (can abort if unavailable). State whether NVLS was available for intra and for inter (`NCCL_DEBUG` when you have it). Name who set the env (container image / cluster), not that you “kept” it.
 
 ### All-reduce benchmark
 One sentence per scope, then its plot. Intra-node: transport (e.g. NVLink 5, NV18), spec uni GBps, peak busbw and its payload, % spec (note NVLS if on). Inter-node **only if ≥2 nodes**: NIC inventory GBps, NCCL path (not % of NIC spec), peak busbw vs 1 node's at the same payload. No busbw table when the curve is normal: the plot shows it, and the console in `raw/` has every payload. A table only for the payloads that fell short or behaved oddly (a dip, a mid-size payload slower than a smaller one). Do not name the launcher. Rank/node counts go in the TOC annotation.
@@ -731,6 +788,8 @@ One sentence per scope, then its plot. Intra-node: transport (e.g. NVLink 5, NV1
 ### Latency benchmark
 Why all-reduce alone would flatter, and what `batch_isend_irecv`, `all_to_all`, `all_reduce` and `all_gather`/`reduce_scatter` each show (see **Latency**), in as few sentences as that takes, then one table of all nine collectives at the smallest payload: the intra-node median, and with ≥2 nodes the inter-node median and `inter/intra ×`. p99 only in a sentence, for a collective whose p99 is more than 1.5× its median. The PyTorch caveat for `batch_isend_irecv` and `scatter` in one clause. No verdict here or in Findings beyond **Needs operator input**.
 **Inline** `![Intra-node latency](raw/<cluster>/latency-collectives-…-8.png)` and, with ≥2 nodes, `![Inter-node latency](raw/<cluster>/latency-collectives-…-R.png)`.
+### Link benchmark
+What **Slow links** says goes here: the 2 matrices of each node, with ≥2 nodes the table of each node pair's median Gb/s, and the NVLink and NIC error counters that moved, before and after. State the margins and the rerun count, and whether each is the default or the operator's. A confirmed slow link goes here and under **Underperforming subsystems**, and so does a flapping one, with how many of its reruns read slow.
 ### Gaps
 (only if needed, e.g. rdzv failed on ≥2 nodes — not “only 1 node”)
 

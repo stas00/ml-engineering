@@ -256,7 +256,7 @@ If you get a better MAMF or MSMF than the [table](../README.md#maximum-achievabl
 
 A straggler is a GPU that works correctly but slower than its peers. It throws no Xid errors, its health counters read clean, and nothing crashes, yet in any job that runs its GPUs in lockstep - training, or inference with tensor, expert or pipeline parallelism - every GPU waits for the slowest one at each collective, so the whole job runs at the slow GPU's pace.
 
-[gpu-straggler-finder.py](gpu-straggler-finder.py) finds them in one run. It runs the same training step, by default a Llama-3.1-8B one - its 32 decoder layers, forward and backward, on one 8192-token sequence - on every GPU at once, with no communication between them, then a matmul and two memory-bandwidth workloads, compares each GPU with its node's median GPU and each node with the median node in the same 2-second windows, and flags every GPU that is slower than its peers, or than itself the rest of the time, in its slowest stretches of any of them, with the UUID, serial and PCI bus id to report it by. [How one straggler was found](#how-one-straggler-was-found) walks through the case it was written for: a B200 GPU that neither `mamf-finder.py` nor DCGM flagged, yet it made the compute part of every step of a 32-GPU job 3-4% slower. It is one of the compute passes of [How to evaluate the cluster](../../../insights/how-to-choose-cloud-provider.md#how-to-evaluate-the-cluster), which runs it on every GPU of every node of a trial allocation.
+[gpu-straggler-finder.py](gpu-straggler-finder.py) finds them in one run. It runs the same training step, by default a Llama-3.1-8B one - its 32 decoder layers, forward and backward, on one 8Ki-token sequence - on every GPU at once, with no communication between them, then a matmul and two memory-bandwidth workloads, compares each GPU with its node's median GPU and each node with the median node in the same 2-second windows, and flags every GPU that is slower than its peers, or than itself the rest of the time, in its slowest stretches of any of them, with the UUID, serial and PCI bus id to report it by. [How one straggler was found](#how-one-straggler-was-found) walks through the case it was written for: a B200 GPU that neither `mamf-finder.py` nor DCGM flagged, yet it made the compute part of every step of a 32-GPU job 3-4% slower. It is one of the compute passes of [How to evaluate the cluster](../../../insights/how-to-choose-cloud-provider.md#how-to-evaluate-the-cluster), which runs it on every GPU of every node of a trial allocation.
 
 To check the GPUs of one node:
 
@@ -323,7 +323,7 @@ cluster-a-0      5    399.34   -1.3/ -1.0%   -1.1/ -0.4%   -0.9/ -0.8%   -0.5/ -
 *****************************
 
 1 straggler(s) - report them by UUID and serial, which don't change with the node name or the GPU's index:
-  * cluster-a-3 GPU 3: unsteady in step: its 90th percentile window 2.3% slower than its median one (z 17.6) - uuid GPU-00000000-1111-2222-3333-444444444444, serial 1650000000001, pci 00000000:63:00.0
+  * cluster-a-3 GPU 3: unsteady in step: its 90th percentile window 2.3% slower than its median one (z 17.6) - uuid GPU-ce55be1c-7e44-a06e-3185-fc7b68fe393c, serial 1654977758705, pci 00000000:63:00.0
 
 a straggler is any of
 - slow: a 90th percentile window above a modified z-score of 3.5 among the GPUs measured, and more than 1% slower than its node's median GPU (--outlier, --threshold)
@@ -387,7 +387,7 @@ A job on all 4 nodes would run at `cluster-a-3`'s pace, 2.5% slower than a job o
 
 ### How one straggler was found
 
-Here is how the straggler in the report above was found on a 4 8x B200 node job, while re-measuring [comm-compute-overlap-bench.py](../../../network/benchmarks/comm-compute-overlap-bench.py). The symptom was that the compute part of every step came out 12-18ms (3-4%) above what the same benchmark had measured on a different 4-node allocation two days earlier - e.g. the `ddp` step at 8192 tokens took ~404ms against ~391ms.
+Here is how the straggler in the report above was found on a 4 8x B200 node job, while re-measuring [comm-compute-overlap-bench.py](../../../network/benchmarks/comm-compute-overlap-bench.py). The symptom was that the compute part of every step came out 12-18ms (3-4%) above what the same benchmark had measured on a different 4-node allocation two days earlier - e.g. the `ddp` step at 8Ki tokens took ~404ms against ~391ms.
 
 1. Rule out the network. The same benchmark also times the communication alone, and that matched the earlier allocation within 0.5% (~141ms on both). So the network wasn't slower - the GPUs were.
 

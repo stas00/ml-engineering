@@ -6,7 +6,7 @@ There exist two main ML workloads - training and inference. There is also the fi
 
 In language models during inference the generation is performed in a sequence - one token at a time. So it has to repeat the same `forward` call thousands of times one smallish `matmul` (matrix multiplication or GEMM) at a time. And this can be done on either an accelerator, like GPU, or some of the most recent CPUs, that can handle inference quite efficiently.
 
-During training the whole sequence length is processed in one huge `matmul` operation. So if the sequence length is 4k long, the training of the same model will require a compute unit that can handle 4k times more operations than inference and do it fast. Accelerators excel at this task. In fact the larger the matrices they have to multiply, the more efficient the compute.
+During training the whole sequence length is processed in one huge `matmul` operation. So if the sequence length is 4Ki long, the training of the same model will require a compute unit that can handle 4Ki times more operations than inference and do it fast. Accelerators excel at this task. In fact the larger the matrices they have to multiply, the more efficient the compute.
 
 The other computational difference is that while both training and inference have to perform the same total amount of `matmul`s in the `forward` pass, in the `backward` pass, which is only done for training, an additional 2x times of `matmul`s is done to calculate the gradients with regards to inputs and weights. And an additional `forward` is performed if activations recomputation is used. Therefore the training process requires at 3-4x more `matmul`s than inference.
 
@@ -969,7 +969,7 @@ These are possible future competitors to the big boys.
 
 They typically target inference.
 
-- [TensTorrent](https://tenstorrent.com), [n150s/n300s specs](https://docs.tenstorrent.com/aibs/wormhole/index.html#specificationsrequirements)
+- [Tenstorrent](https://tenstorrent.com), [Blackhole cards](https://tenstorrent.com/en/hardware/blackhole) and the 32-chip [Galaxy server](https://tenstorrent.com/en/hardware/galaxy). The "664 TFLOPS Block FP8" quoted for a p150 card is the rate of the matrix engine's fastest "math fidelity", one pass over the top mantissa bits. A full-precision bf16 matmul takes 4 passes, 166 TFLOPS, as tt-metal's [GEMM report](https://github.com/tenstorrent/tt-metal/blob/main/tech_reports/GEMM_FLOPS/GEMM_FLOPS.md) explains and measures. Each chip has 32GB of GDDR6 at 512GB/s. Tenstorrent sells Blackhole mainly in Galaxy servers, and quotes 23 PFLOPS "Block FP8" for the 32 chips, against the 15.8 PFLOPS of dense FP8 of an 8x H100 node and the 36 PFLOPS of an 8x B200 node. At full bf16 precision a Galaxy runs at a quarter of that rate, about 5.8 PFLOPS, against those nodes' 7.9 and 18 PFLOPS of dense bf16. Its 1TB of GDDR6 runs at 16TB/s in all, against the 26.8TB/s of an 8x H100 node's 640GB of HBM3.
 - [d-Matrix](https://www.d-matrix.ai), [specs](https://www.d-matrix.ai/product/)
 
 

@@ -37,7 +37,7 @@ echo "== removing stale torchvision/torchaudio (not needed) =="
 uv pip uninstall torchvision torchaudio 2>/dev/null || true
 
 echo "== installing matched deps =="
-uv pip install --upgrade "transformers==$TRANSFORMERS" "deepspeed==$DEEPSPEED" "liger-kernel==$LIGER"
+uv pip install "transformers==$TRANSFORMERS" "deepspeed==$DEEPSPEED" "liger-kernel==$LIGER"
 
 # DeepSpeed JIT-compiles ops (e.g. cpu_adam, used by CPU optimizer offload) and caches them
 # under ~/.cache/torch_extensions. After a torch upgrade the stale op fails to load ->

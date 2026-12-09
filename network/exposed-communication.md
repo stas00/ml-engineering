@@ -2,7 +2,7 @@
 
 In this chapter we explore the impact of performing concurrent communications and computation for various parallelism patterns. [comm-compute-overlap-bench.py](benchmarks/README.md#comm-compute-overlap-bench) was used to perform the measurements. This benchmark was run for multiple data and model parallelism patterns on one and four nodes, thus exercising both intra- and inter-node use cases.
 
-All the numbers in this chapter were measured over NVLink within 1 8x B200 node, and over NVLink and [EFA](README.md#efa) across 4 of them, with 32 layers of Llama-3.1-8B and 8192 tokens per GPU, unless it says otherwise. If you need to understand your particular use case on a specific cluster you use, I highly recommend that you perform your own measurements.
+All the numbers in this chapter were measured over NVLink within 1 8x B200 node, and over NVLink and [EFA](README.md#efa) across 4 of them, with 32 layers of Llama-3.1-8B and 8Ki tokens per GPU, unless it says otherwise. If you need to understand your particular use case on a specific cluster you use, I highly recommend that you perform your own measurements.
 
 The benchmark ran a training step's collectives on their own CUDA streams next to the compute of a stack of transformer layers, and timed the whole step and each of its phases - forward, backward and after the optimizer step - 3 ways:
 
@@ -33,7 +33,7 @@ The next 2 sections give every pattern's measurements over 1 node and over 4, an
 
 ### Data-parallel patterns measured on a single node
 
-Here is each pattern with the defaults of its framework unless the row names a setting, with 8192 tokens per GPU, sorted by compute slowdown, ascending. The compute alone took about 389ms:
+Here is each pattern with the defaults of its framework unless the row names a setting, with 8Ki tokens per GPU, sorted by compute slowdown, ascending. The compute alone took about 389ms:
 
 | pattern                               | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------------------------------------ | ------------------: | ------------------: | --------------------: | -----------: |
@@ -67,11 +67,11 @@ Here is each pattern's step split into its phases, in the order of the table abo
 
 And drawn by [comm-compute-overlap-plot.py](benchmarks/comm-compute-overlap-plot.py): each bar is forward's compute alone and the communication exposed in forward, then the same for backward, then the communication exposed after the optimizer step, with the step's time as the label at the end of the bar:
 
-![comm-compute-overlap-bench data-parallel patterns with 8192 tokens per GPU](benchmarks/images/comm-compute-overlap-dp-seqlen8192-8xb200.png)
+![comm-compute-overlap-bench data-parallel patterns with 8Ki tokens per GPU](benchmarks/images/comm-compute-overlap-dp-seqlen8192-8xb200.png)
 
 The phases of `ddp` and the DeepSpeed rows added up to 3.5ms to 4.0ms more than their steps, and those of the FSDP2 rows 1.3ms to 1.7ms more, as FSDP2 [keeps the ranks closer together](#fsdp2s-exposed-communication).
 
-Here are the same patterns with 16384 tokens per GPU, from the same run as the table above, sorted by compute slowdown, ascending:
+Here are the same patterns with 16Ki tokens per GPU, from the same run as the table above, sorted by compute slowdown, ascending:
 
 | pattern                               | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------------------------------------ | ------------------: | ------------------: | --------------------: | -----------: |
@@ -83,9 +83,9 @@ Here are the same patterns with 16384 tokens per GPU, from the same run as the t
 | `ds-zero3`                            |                4.8% |             70.16ms |               42.91ms |          61% |
 | `ds-zero2`                            |                6.9% |             57.88ms |               61.81ms |         107% |
 
-The collectives took as long as with 8192 tokens, while the compute alone took about 897ms, more than twice as long, so every compute slowdown was smaller.
+The collectives took as long as with 8Ki tokens, while the compute alone took about 897ms, more than twice as long, so every compute slowdown was smaller.
 
-Here are their steps split into phases, as with 8192 tokens, in the order of the table above:
+Here are their steps split into phases, as with 8Ki tokens, in the order of the table above:
 
 | pattern                               | phase                    | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------------------------------------ | :----------------------- | ------------------: | --------------------: | -----------: |
@@ -105,15 +105,15 @@ Here are their steps split into phases, as with 8192 tokens, in the order of the
 
 And the corresponding plot:
 
-![comm-compute-overlap-bench data-parallel patterns with 16384 tokens per GPU](benchmarks/images/comm-compute-overlap-dp-seqlen16384-8xb200.png)
+![comm-compute-overlap-bench data-parallel patterns with 16Ki tokens per GPU](benchmarks/images/comm-compute-overlap-dp-seqlen16384-8xb200.png)
 
-With the longer compute most rows exposed less in backward than with 8192 tokens, except `ddp`, as [DDP's exposed communication](#ddps-exposed-communication) explains, and ZeRO-3 exposed more in forward, as [DeepSpeed ZeRO-3's exposed communication](#deepspeed-zero-3s-exposed-communication) explains. `fsdp`, `ddp`, `ds-zero2` with `overlap_comm=1` and `fsdp` with `separate_rs_group=1` came within 0.5 percentage points of each other.
+With the longer compute most rows exposed less in backward than with 8Ki tokens, except `ddp`, as [DDP's exposed communication](#ddps-exposed-communication) explains, and ZeRO-3 exposed more in forward, as [DeepSpeed ZeRO-3's exposed communication](#deepspeed-zero-3s-exposed-communication) explains. `fsdp`, `ddp`, `ds-zero2` with `overlap_comm=1` and `fsdp` with `separate_rs_group=1` came within 0.5 percentage points of each other.
 
 ### Data-parallel patterns measured across nodes
 
 The multi-node numbers were measured on 4 8x B200 nodes, 32 GPUs, with NVLink within each node and 8 400Gbps [EFA](README.md#efa) NICs per node between them (`torch=2.14.0+cu130`, `nccl=2.30.7`). They are likely to be different with another number of nodes, another GPU or another network.
 
-Here are the data-parallel patterns over 4 nodes with 8192 tokens per GPU, sorted by compute slowdown, ascending. Their 1-node runs, from a separate run with the same software, are the 8192-token table of [Data-parallel patterns measured on a single node](#data-parallel-patterns-measured-on-a-single-node):
+Here are the data-parallel patterns over 4 nodes with 8Ki tokens per GPU, sorted by compute slowdown, ascending. Their 1-node runs, from a separate run with the same software, are the 8Ki-token table of [Data-parallel patterns measured on a single node](#data-parallel-patterns-measured-on-a-single-node):
 
 | pattern                               | compute<br>slowdown | exposed<br>comm<br>ms | comm<br>alone |
 | :------------------------------------ | ------------------: | --------------------: | ------------: |
@@ -149,7 +149,7 @@ And the corresponding plot, with each pattern's 1-node step above its 4-node one
 
 The compute alone took as long over 4 nodes as over 1, ~389ms to ~392ms in every row, so only the communication grew. It took 2.0 to 2.6 times as long alone as over 1 node, and the patterns differed in how much of the added time they exposed: the FSDP2 rows 10% to 14% of it, ZeRO-3 28%, DDP 41%, and ZeRO-2 55% with `overlap_comm=1` and 94% with `overlap_comm=0`. So `ddp`, second over 1 node, fell behind all 3 FSDP2 rows.
 
-Here they are with 16384 tokens per GPU, from the same run as the table above, sorted by compute slowdown, ascending. The 1-node runs are the 16384-token table of [Data-parallel patterns measured on a single node](#data-parallel-patterns-measured-on-a-single-node):
+Here they are with 16Ki tokens per GPU, from the same run as the table above, sorted by compute slowdown, ascending. The 1-node runs are the 16Ki-token table of [Data-parallel patterns measured on a single node](#data-parallel-patterns-measured-on-a-single-node):
 
 | pattern                               | compute<br>slowdown | exposed<br>comm<br>ms | comm<br>alone |
 | :------------------------------------ | ------------------: | --------------------: | ------------: |
@@ -181,9 +181,9 @@ Here are their steps over 4 nodes split into phases, in the order of the table a
 
 And the corresponding plot, with each pattern's 1-node step above its 4-node one:
 
-![comm-compute-overlap-bench data-parallel patterns over 1 and 4 nodes with 16384 tokens per GPU](benchmarks/images/comm-compute-overlap-dp-1-vs-4-nodes-seqlen16384-8xb200.png)
+![comm-compute-overlap-bench data-parallel patterns over 1 and 4 nodes with 16Ki tokens per GPU](benchmarks/images/comm-compute-overlap-dp-1-vs-4-nodes-seqlen16384-8xb200.png)
 
-The compute alone took ~894ms to ~903ms in every row, over 1 node and over 4, and every compute slowdown was 33% to 56% of that with 8192 tokens. `ddp` fell to sixth, as it exposed 50.9ms more than over 1 node, against 5.5ms to 9.4ms more for the FSDP2 rows. As over 1 node, the phases of `ddp` and the DeepSpeed rows overshot their steps by more than those of the FSDP2 rows, 9.5ms to 13.2ms against 4.1ms to 4.3ms.
+The compute alone took ~894ms to ~903ms in every row, over 1 node and over 4, and every compute slowdown was 33% to 56% of that with 8Ki tokens. `ddp` fell to sixth, as it exposed 50.9ms more than over 1 node, against 5.5ms to 9.4ms more for the FSDP2 rows. As over 1 node, the phases of `ddp` and the DeepSpeed rows overshot their steps by more than those of the FSDP2 rows, 9.5ms to 13.2ms against 4.1ms to 4.3ms.
 
 ### DDP's exposed communication
 
@@ -193,7 +193,7 @@ Now let's analyze each dp pattern.
 
 DDP's bucket doesn't split a gradient: it closes once it reaches `bucket_cap_mb`, 25MiB by default, and Llama-3.1-8B's larger weights take 32MiB to 112MiB in bf16, so most weights get an all-reduce of their own: 5 per layer, 160 per step.
 
-With 16384 tokens per GPU, over 1 node, the same all-reduces exposed more than with 8192: traces with NVIDIA's [Nsight Systems](https://developer.nvidia.com/nsight-systems) (`nsys`) profiler, taken as in [NVIDIA Nsight Systems](../debug/pytorch.md#nvidia-nsight-systems), show them slowing each compute kernel next to them as much as with 8192 tokens, but more compute kernels ran next to them in the longer backward. The all-reduces take SMs from the compute, but limiting them to fewer CTAs didn't help: with [`NCCL_MAX_CTAS`](README.md#nccl_min_ctas-and-nccl_max_ctas) at 8 instead of the 24 that NCCL picked, their comm alone took twice as long, and in 3 runs of each the step took about 10ms longer with 8192 tokens, where they no longer fit in backward, and only 0.7ms to 2.3ms shorter with 16384.
+With 16Ki tokens per GPU, over 1 node, the same all-reduces exposed more than with 8Ki: traces with NVIDIA's [Nsight Systems](https://developer.nvidia.com/nsight-systems) (`nsys`) profiler, taken as in [NVIDIA Nsight Systems](../debug/pytorch.md#nvidia-nsight-systems), show them slowing each compute kernel next to them as much as with 8Ki tokens, but more compute kernels ran next to them in the longer backward. The all-reduces take SMs from the compute, but limiting them to fewer CTAs didn't help: with [`NCCL_MAX_CTAS`](README.md#nccl_min_ctas-and-nccl_max_ctas) at 8 instead of the 24 that NCCL picked, their comm alone took twice as long, and in 3 runs of each the step took about 10ms longer with 8Ki tokens, where they no longer fit in backward, and only 0.7ms to 2.3ms shorter with 16Ki.
 
 Over 4 nodes the all-reduces ran twice as long during backward as in the comm alone, and about 27 of the 160 were still running or queued when backward's compute ended: the step waited about 30ms for them, against under 3ms over 1 node.
 
@@ -203,7 +203,7 @@ FSDP2 exposed the least communication over 4 nodes, and `fsdp` (ZeRO-2 mode), wh
 
 ZeRO-2 mode keeps the gathered parameters from forward to backward, 13GiB for 32 layers of Llama-3.1-8B, so backward only reduce-scatters, while the default `fsdp` all-gathers them again in backward.
 
-About 40% of what `fsdp`'s forward exposed isn't communication: FSDP2 copies each layer's gathered parameters out of the all-gather's buffer on the compute stream, 0.14ms per layer in an `nsys` trace. The copies don't depend on the token count, so forward exposed about as much with 16384 tokens per GPU.
+About 40% of what `fsdp`'s forward exposed isn't communication: FSDP2 copies each layer's gathered parameters out of the all-gather's buffer on the compute stream, 0.14ms per layer in an `nsys` trace. The copies don't depend on the token count, so forward exposed about as much with 16Ki tokens per GPU.
 
 On a shared communicator an all-gather waits for the reduce-scatter before it, as section 3.3.2 of the [PyTorch FSDP paper](https://arxiv.org/abs/2304.11277) explains, and `separate_rs_group=1` removes that wait. Over 1 node that made backward worse, as the two collectives running at once took 32 SMs each and slowed the matmuls next to them, but over 4 nodes, where the collectives take longer, it made the step faster, 44.91ms exposed against 48.36ms.
 
@@ -243,9 +243,9 @@ ZeRO-3 exposed more than the default `fsdp`, 41.18ms against 34.17ms over 1 node
 
 In backward ZeRO-3's all-gathers share a communicator with its gradient reduce-scatters, so an all-gather that the next layer needs can wait for a reduce-scatter to finish, and the compute waits for the all-gather. FSDP2's all-gathers queue the same way, but each starts a whole layer before its compute needs it, while ZeRO-3's default `stage3_prefetch_bucket_size` of 5e7 elements is less than one of Llama-3.1-8B's largest weights, so it prefetches about one weight ahead. In `nsys` traces over 4 nodes, about half of the time that ZeRO-3's compute waited for all-gathers went to those that had queued behind a reduce-scatter.
 
-ZeRO-3's forward exposed a third more with 16384 tokens per GPU than with 8192, almost all of it as compute slowed by the all-gathers rather than waiting for them: in nsys traces over 1 node the forward's all-gathers took 27ms in the comm alone, but ran for 59ms next to the compute with 8192 tokens and 92ms with 16384, and the longer they ran next to it, the more compute they slowed.
+ZeRO-3's forward exposed a third more with 16Ki tokens per GPU than with 8Ki, almost all of it as compute slowed by the all-gathers rather than waiting for them: in nsys traces over 1 node the forward's all-gathers took 27ms in the comm alone, but ran for 59ms next to the compute with 8Ki tokens and 92ms with 16Ki, and the longer they ran next to it, the more compute they slowed.
 
-Here is ZeRO-3 over 4 nodes with 8192 tokens per GPU, with its defaults (bolded row) and with the settings the benchmark tried instead: a larger `stage3_prefetch_bucket_size`, a smaller `reduce_bucket_size`, which defaults to 5e8, and the reduce-scatters on a communicator of their own, which DeepSpeed doesn't offer and the benchmark was patched for, sorted by compute slowdown, ascending:
+Here is ZeRO-3 over 4 nodes with 8Ki tokens per GPU, with its defaults (bolded row) and with the settings the benchmark tried instead: a larger `stage3_prefetch_bucket_size`, a smaller `reduce_bucket_size`, which defaults to 5e8, and the reduce-scatters on a communicator of their own, which DeepSpeed doesn't offer and the benchmark was patched for, sorted by compute slowdown, ascending:
 
 | `stage3_`<br>`prefetch_`<br>`bucket_size` | `reduce_`<br>`bucket_size` | reduce-<br>scatter<br>communicator | compute<br>slowdown | comm<br>alone | exposed<br>comm |
 | ----------------------------------------: | -------------------------: | :--------------------------------- | ------------------: | ------------: | --------------: |
@@ -272,7 +272,7 @@ With gradient accumulation each optimizer step runs several micro-batches, each 
 - `ds-zero3` and `fsdp` all-gather the parameters in every micro-batch's forward and backward, and reduce-scatter the gradients in every backward.
 - FSDP2 can skip some of that in all the micro-batches but the last: [`set_requires_gradient_sync(False)`](https://docs.pytorch.org/docs/stable/distributed.fsdp.fully_shard.html#torch.distributed.fsdp.FSDPModule.set_requires_gradient_sync), `fsdp`'s `requires_gradient_sync=0`, accumulates the gradients unsharded instead of reduce-scattering them, and [`set_reshard_after_backward(False)`](https://docs.pytorch.org/docs/stable/distributed.fsdp.fully_shard.html#torch.distributed.fsdp.FSDPModule.set_reshard_after_backward), `reshard_after_backward=0`, keeps the parameters gathered after backward, so the next forward doesn't all-gather them again. Backward still does, unless FSDP2 runs in ZeRO-2 mode as well: then it all-gathers the parameters only once per step.
 
-Here is each pattern's compute slowdown over 1 node with `gas=1` and `gas=8`, 8192 tokens per GPU in each micro-batch, sorted by the compute slowdown with `gas=8`, ascending:
+Here is each pattern's compute slowdown over 1 node with `gas=1` and `gas=8`, 8Ki tokens per GPU in each micro-batch, sorted by the compute slowdown with `gas=8`, ascending:
 
 | pattern                                                                                | `gas=1` | `gas=8` |
 | :------------------------------------------------------------------------------------- | ------: | ------: |
@@ -308,7 +308,7 @@ The other parallelism patterns, each over groups of as many GPUs as its degree s
 - **`sp-megatron`** - Megatron-LM's [sequence parallelism](../training/model-parallelism/README.md#megatron-lms-sp) ([paper](https://arxiv.org/abs/2205.05198)), which runs only together with its tensor parallelism: `tp`, but each GPU runs the elementwise ops between the split matmuls, such as the residual adds, on its share of the tokens, so each all-reduce becomes an all-gather before the split matmuls and a reduce-scatter after them.
 - **`sp-ulysses`** - DeepSpeed's [Ulysses](../training/model-parallelism/README.md#deepspeed-ulysses-sp) ([paper](https://arxiv.org/abs/2309.14509)): each GPU has a piece of one sequence, and all-to-alls before and after attention switch from splitting the sequence to splitting the attention heads, and back.
 - **`cp-rsa`** - Transformer Engine's context parallelism with [ring self-attention](../training/model-parallelism/README.md#ring-attention-with-blockwise-transformers) ([paper](https://arxiv.org/abs/2105.13120), [blockwise version](https://arxiv.org/abs/2310.01889)): each GPU has a piece of one sequence, and computes attention to one GPU's keys and values while it sends them on to the next GPU in the ring. Each ring step's attention, forward and backward, is queued as one CUDA graph unless the `cuda_graphs` setting is 0.
-- **`ep`** - Megatron-LM's Mixture-of-Experts [expert parallelism](../training/model-parallelism/README.md#expert-parallelism) ([paper](https://arxiv.org/abs/2006.16668)): all-to-alls send each token to the GPUs of its experts and back, and with `micro_batches=2` the all-to-alls of one micro-batch run during the compute of the other. A model's shared experts, if it has any, compute each GPU's own tokens before the router, or with `shared_expert_overlap=1` during the all-to-alls, as Megatron-LM's `--moe-shared-expert-overlap` runs them. With `dispatcher=deepep` it runs [DeepEP](https://github.com/deepseek-ai/DeepEP)'s dispatch and combine in their place - see [DeepEP measured on a single node](#deepep-measured-on-a-single-node).
+- **`ep`** - Megatron-LM's Mixture-of-Experts [expert parallelism](../training/model-parallelism/README.md#expert-parallelism) ([paper](https://arxiv.org/abs/2006.16668)): all-to-alls send each token to the GPUs of its experts and back, and with `micro_batches=2` the all-to-alls of one micro-batch run during the compute of the other. A model's shared experts, if it has any, compute each GPU's own tokens before the router, or with `shared_expert_overlap=1` during the all-to-alls, as Megatron-LM's `--moe-shared-expert-overlap` runs them. With `dispatcher=deepep` it runs [DeepEP](https://github.com/deepseek-ai/DeepEP)'s dispatch and combine in their place - see [DeepEP measured on a single node](#deepep-measured-on-a-single-node). In both of its steps, the compute takes a stand-in for each all-to-all's output, as [How the step is measured](benchmarks/README.md#how-the-step-is-measured) explains.
 - **`pp`** - Megatron-LM's interleaved 1F1B [pipeline parallelism](../training/model-parallelism/README.md#pipeline-parallelism) ([paper](https://arxiv.org/abs/2104.04473)): the layers are split into chunks of consecutive layers, 2 or more on each GPU, and each micro-batch goes through the chunks in order, each GPU sending a chunk's output to the GPU of the next chunk, and in backward the gradient of its input to the GPU of the previous one. A fourth trial runs the schedule with 1-element sends, which times the pipeline bubble: the time the GPUs wait for each other's compute.
 
 The next section gives the measurements of `tp`, `sp-megatron`, `sp-ulysses` and `cp-rsa` over 1 node, and the 4 after it explain what drove each pattern's numbers, over 1 node and, where its groups can cross nodes, over 4, or 2 for pipeline parallelism: [tensor parallelism's](#tensor-parallelisms-exposed-communication), [sequence and context parallelism's](#sequence-and-context-parallelisms-exposed-communication), [expert parallelism's](#expert-parallelisms-exposed-communication) and [pipeline parallelism's](#pipeline-parallelisms-exposed-communication) exposed communication.
@@ -321,18 +321,18 @@ Here is each pattern with each of its token counts, sorted by compute slowdown, 
 
 | pattern       | degrees | tokens | sequence<br>length | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------------ | :------ | -----: | -----------------: | ------------------: | ------------------: | --------------------: | -----------: |
-| `sp-ulysses`  | sp=8    |   8192 |              65536 |                3.2% |             23.76ms |               24.34ms |         102% |
-| `cp-rsa`      | cp=8    |   8192 |              65536 |                4.8% |            281.45ms |               41.65ms |          15% |
-| `sp-ulysses`  | sp=8    |   4096 |              32768 |                5.1% |             14.80ms |               14.02ms |          95% |
-| `sp-ulysses`  | sp=8    |   2048 |              16384 |                9.5% |              9.35ms |               10.71ms |         115% |
-| `cp-rsa`      | cp=8    |   4096 |              32768 |                9.7% |            145.93ms |               32.06ms |          22% |
-| `cp-rsa`      | cp=8    |   2048 |              16384 |               21.5% |             77.68ms |               30.90ms |          40% |
-| `tp`          | tp=8    |  32768 |              32768 |               22.6% |             91.64ms |               68.70ms |          75% |
-| `tp`          | tp=8    |  16384 |              16384 |               29.5% |             50.53ms |               37.73ms |          75% |
-| `sp-megatron` | tp=8    |  32768 |              32768 |               33.7% |            129.39ms |               93.89ms |          73% |
-| `sp-megatron` | tp=8    |  16384 |              16384 |               46.4% |             66.93ms |               52.79ms |          79% |
-| `tp`          | tp=8    |   8192 |               8192 |               50.9% |             35.51ms |               29.41ms |          83% |
-| `sp-megatron` | tp=8    |   8192 |               8192 |               70.4% |             44.48ms |               35.98ms |          81% |
+| `sp-ulysses`  | sp=8    |    8Ki |               64Ki |                3.2% |             23.76ms |               24.34ms |         102% |
+| `cp-rsa`      | cp=8    |    8Ki |               64Ki |                4.8% |            281.45ms |               41.65ms |          15% |
+| `sp-ulysses`  | sp=8    |    4Ki |               32Ki |                5.1% |             14.80ms |               14.02ms |          95% |
+| `sp-ulysses`  | sp=8    |    2Ki |               16Ki |                9.5% |              9.35ms |               10.71ms |         115% |
+| `cp-rsa`      | cp=8    |    4Ki |               32Ki |                9.7% |            145.93ms |               32.06ms |          22% |
+| `cp-rsa`      | cp=8    |    2Ki |               16Ki |               21.5% |             77.68ms |               30.90ms |          40% |
+| `tp`          | tp=8    |   32Ki |               32Ki |               22.6% |             91.64ms |               68.70ms |          75% |
+| `tp`          | tp=8    |   16Ki |               16Ki |               29.5% |             50.53ms |               37.73ms |          75% |
+| `sp-megatron` | tp=8    |   32Ki |               32Ki |               33.7% |            129.39ms |               93.89ms |          73% |
+| `sp-megatron` | tp=8    |   16Ki |               16Ki |               46.4% |             66.93ms |               52.79ms |          79% |
+| `tp`          | tp=8    |    8Ki |                8Ki |               50.9% |             35.51ms |               29.41ms |          83% |
+| `sp-megatron` | tp=8    |    8Ki |                8Ki |               70.4% |             44.48ms |               35.98ms |          81% |
 
 Notes:
 - TP: tensor parallelism.
@@ -372,32 +372,32 @@ Here are the `sp-ulysses` and `cp-rsa` steps for the same sequences, split into 
 
 | pattern  | degrees | nodes | tokens | sequence<br>length | CUDA<br>graphs | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------- | :------ | ----: | -----: | -----------------: | :------------- | ------------------: | ------------------: | --------------------: | -----------: |
-| `cp-rsa` | cp=8    |     1 |   2048 |              16384 | yes            |               21.5% |             77.68ms |               30.90ms |          40% |
-| `cp-rsa` | cp=32   |     4 |   4096 |             131072 | no             |               40.2% |           1063.88ms |              373.74ms |          35% |
-| `cp-rsa` | cp=32   |     4 |   2048 |              65536 | yes            |              100.0% |            545.32ms |              325.32ms |          60% |
+| `cp-rsa` | cp=8    |     1 |    2Ki |               16Ki | yes            |               21.5% |             77.68ms |               30.90ms |          40% |
+| `cp-rsa` | cp=32   |     4 |    4Ki |              128Ki | no             |               40.2% |           1063.88ms |              373.74ms |          35% |
+| `cp-rsa` | cp=32   |     4 |    2Ki |               64Ki | yes            |              100.0% |            545.32ms |              325.32ms |          60% |
 
-With `cp=32` each GPU's ring has 31 steps instead of 7, so its communication alone took 7 times as long, while its compute alone took only 2.3 times as long, from running its queries against 4 times as many keys. So 60% of the communication stayed exposed, against 40% within a node. With 8192 tokens per GPU the step ran out of memory.
+With `cp=32` each GPU's ring has 31 steps instead of 7, so its communication alone took 7 times as long, while its compute alone took only 2.3 times as long, from running its queries against 4 times as many keys. So 60% of the communication stayed exposed, against 40% within a node. With 8Ki tokens per GPU the step ran out of memory.
 
-The 4096-token row ran without the CUDA graphs, which ran out of memory. Without them the host can't queue backward's kernels as fast as the GPU runs them, so the compute alone takes longer, and the same exposed communication makes a smaller compute slowdown: with 2048 tokens per GPU it came out at 38.6% without the graphs, against 100% with them, for about the same exposed communication. So compare that row with the others by its exposed communication.
+The 4Ki-token row ran without the CUDA graphs, which ran out of memory. Without them the host can't queue backward's kernels as fast as the GPU runs them, so the compute alone takes longer, and the same exposed communication makes a smaller compute slowdown: with 2Ki tokens per GPU it came out at 38.6% without the graphs, against 100% with them, for about the same exposed communication. So compare that row with the others by its exposed communication.
 
 ### Expert parallelism's exposed communication
 
 Expert parallelism exposes about all of its communication unless the tokens are split into 2 micro-batches, and over 4 nodes even 2 micro-batches left 80% of it exposed. That is with NCCL's `all_to_all` calls: over 1 node, DeepEP's dispatch and combine made the same steps 8% to 13% faster, as [measured below](#deepep-measured-on-a-single-node).
 
-Here is `ep` over 1 node, with 32 layers of Mixtral-8x7B and of Qwen3-30B-A3B, in sequences of half the tokens, so that one and two micro-batches (the mbs column) differ only in the micro-batches, sorted by compute slowdown, ascending. Mixtral-8x7B with 16384 tokens didn't fit, as the benchmark keeps every collective output of the step in memory, to feed its [compute alone](benchmarks/README.md#comm-compute-overlap-bench):
+Here is `ep` over 1 node, with 32 layers of Mixtral-8x7B and of Qwen3-30B-A3B, in sequences of half the tokens, so that one and two micro-batches (the mbs column) differ only in the micro-batches, sorted by compute slowdown, ascending. Mixtral-8x7B with 16Ki tokens didn't fit, as the benchmark keeps every collective output of the step in memory, to feed its [compute alone](benchmarks/README.md#comm-compute-overlap-bench):
 
 | model         | degrees | tokens | sequence<br>length | mbs  | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------------ | :------ | -----: | -----------------: | ---: | ------------------: | ------------------: | --------------------: | -----------: |
-| Mixtral-8x7B  | ep=8    |   4096 |               2048 |    2 |                2.2% |             21.10ms |                7.39ms |          35% |
-| Mixtral-8x7B  | ep=8    |   8192 |               4096 |    2 |                2.7% |             34.42ms |               18.24ms |          53% |
-| Mixtral-8x7B  | ep=8    |   4096 |               2048 |    1 |                5.0% |             17.17ms |               16.03ms |          93% |
-| Mixtral-8x7B  | ep=8    |   8192 |               4096 |    1 |                5.2% |             30.18ms |               34.02ms |         113% |
-| Qwen3-30B-A3B | ep=8    |  16384 |               8192 |    2 |                9.9% |            112.37ms |               41.62ms |          37% |
-| Qwen3-30B-A3B | ep=8    |   8192 |               4096 |    2 |               11.5% |             60.60ms |               21.85ms |          36% |
-| Qwen3-30B-A3B | ep=8    |   4096 |               2048 |    2 |               13.7% |             34.41ms |               12.91ms |          38% |
-| Qwen3-30B-A3B | ep=8    |  16384 |               8192 |    1 |               24.1% |            107.39ms |              100.65ms |          94% |
-| Qwen3-30B-A3B | ep=8    |   8192 |               4096 |    1 |               28.7% |             56.08ms |               52.64ms |          94% |
-| Qwen3-30B-A3B | ep=8    |   4096 |               2048 |    1 |               33.5% |             30.23ms |               29.45ms |          97% |
+| Mixtral-8x7B  | ep=8    |    4Ki |                2Ki |    2 |                2.2% |             21.10ms |                7.39ms |          35% |
+| Mixtral-8x7B  | ep=8    |    8Ki |                4Ki |    2 |                2.7% |             34.42ms |               18.24ms |          53% |
+| Mixtral-8x7B  | ep=8    |    4Ki |                2Ki |    1 |                5.0% |             17.17ms |               16.03ms |          93% |
+| Mixtral-8x7B  | ep=8    |    8Ki |                4Ki |    1 |                5.2% |             30.18ms |               34.02ms |         113% |
+| Qwen3-30B-A3B | ep=8    |   16Ki |                8Ki |    2 |                9.9% |            112.37ms |               41.62ms |          37% |
+| Qwen3-30B-A3B | ep=8    |    8Ki |                4Ki |    2 |               11.5% |             60.60ms |               21.85ms |          36% |
+| Qwen3-30B-A3B | ep=8    |    4Ki |                2Ki |    2 |               13.7% |             34.41ms |               12.91ms |          38% |
+| Qwen3-30B-A3B | ep=8    |   16Ki |                8Ki |    1 |               24.1% |            107.39ms |              100.65ms |          94% |
+| Qwen3-30B-A3B | ep=8    |    8Ki |                4Ki |    1 |               28.7% |             56.08ms |               52.64ms |          94% |
+| Qwen3-30B-A3B | ep=8    |    4Ki |                2Ki |    1 |               33.5% |             30.23ms |               29.45ms |          97% |
 
 With one micro-batch `ep` exposed about all of its communication, as each dispatch all-to-all needs the router's output, and the experts need the dispatched tokens. With `micro_batches=2` it exposed about a third to a half of it.
 
@@ -413,23 +413,23 @@ And the same for Mixtral-8x7B:
 
 Mixtral-8x7B's experts compute more per token sent, so it exposed little communication to begin with, and the 2% that 2 micro-batches added to its compute alone took back almost all the time they saved: the steps took less than 1% less time.
 
-Here is Qwen3-30B-A3B on the same 4 8x B200 nodes with `ep=32`, so that its 128 experts are split 4 per GPU and the all-to-alls cross the nodes, with 4096 and 8192 tokens per GPU, sorted by compute slowdown, ascending:
+Here is Qwen3-30B-A3B on the same 4 8x B200 nodes with `ep=32`, so that its 128 experts are split 4 per GPU and the all-to-alls cross the nodes, with 4Ki and 8Ki tokens per GPU, sorted by compute slowdown, ascending:
 
 | model         | degrees | tokens | sequence<br>length | mbs  | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------------ | :------ | -----: | -----------------: | ---: | ------------------: | ------------------: | --------------------: | -----------: |
-| Qwen3-30B-A3B | ep=32   |   8192 |               4096 |    2 |              254.8% |            609.29ms |              483.18ms |          79% |
-| Qwen3-30B-A3B | ep=32   |   4096 |               2048 |    2 |              270.9% |            317.56ms |              254.21ms |          80% |
-| Qwen3-30B-A3B | ep=32   |   8192 |               4096 |    1 |              313.8% |            582.77ms |              576.60ms |          99% |
-| Qwen3-30B-A3B | ep=32   |   4096 |               2048 |    1 |              344.5% |            304.44ms |              303.35ms |         100% |
+| Qwen3-30B-A3B | ep=32   |    8Ki |                4Ki |    2 |              254.8% |            609.29ms |              483.18ms |          79% |
+| Qwen3-30B-A3B | ep=32   |    4Ki |                2Ki |    2 |              270.9% |            317.56ms |              254.21ms |          80% |
+| Qwen3-30B-A3B | ep=32   |    8Ki |                4Ki |    1 |              313.8% |            582.77ms |              576.60ms |          99% |
+| Qwen3-30B-A3B | ep=32   |    4Ki |                2Ki |    1 |              344.5% |            304.44ms |              303.35ms |         100% |
 
 And with `ep=8` over 1 node, sorted the same way:
 
 | model         | degrees | tokens | sequence<br>length | mbs  | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------------ | :------ | -----: | -----------------: | ---: | ------------------: | ------------------: | --------------------: | -----------: |
-| Qwen3-30B-A3B | ep=8    |   8192 |               4096 |    2 |               11.5% |             60.60ms |               21.85ms |          36% |
-| Qwen3-30B-A3B | ep=8    |   4096 |               2048 |    2 |               13.7% |             34.41ms |               12.91ms |          38% |
-| Qwen3-30B-A3B | ep=8    |   8192 |               4096 |    1 |               28.7% |             56.08ms |               52.64ms |          94% |
-| Qwen3-30B-A3B | ep=8    |   4096 |               2048 |    1 |               33.5% |             30.23ms |               29.45ms |          97% |
+| Qwen3-30B-A3B | ep=8    |    8Ki |                4Ki |    2 |               11.5% |             60.60ms |               21.85ms |          36% |
+| Qwen3-30B-A3B | ep=8    |    4Ki |                2Ki |    2 |               13.7% |             34.41ms |               12.91ms |          38% |
+| Qwen3-30B-A3B | ep=8    |    8Ki |                4Ki |    1 |               28.7% |             56.08ms |               52.64ms |          94% |
+| Qwen3-30B-A3B | ep=8    |    4Ki |                2Ki |    1 |               33.5% |             30.23ms |               29.45ms |          97% |
 
 Over 4 nodes the all-to-alls alone took about 10 times as long as over 1 node, and 3.2 to 3.5 times as long as the compute alone. 24 of the 32 GPUs that each GPU sends to are on other nodes, so 42GB/s to 44GB/s per GPU left its node, close to the 50GB/s of the 400Gbps NIC that each GPU has. With so little compute to overlap with, 80% of the communication stayed exposed even with 2 micro-batches.
 
@@ -465,20 +465,20 @@ Here is Qwen3-30B-A3B over 1 node with each dispatcher, at the token counts and 
 
 | dispatcher   | tokens | sequence<br>length | mbs  | step<br>ms | compute<br>alone<br>ms | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :----------- | -----: | -----------------: | ---: | ---------: | ---------------------: | ------------------: | --------------------: | -----------: |
-| DeepEP       |   4096 |               2048 |    2 |    98.30ms |                81.17ms |             31.24ms |               17.14ms |          55% |
-| DeepEP       |   4096 |               2048 |    1 |   101.63ms |                75.67ms |             27.73ms |               25.96ms |          94% |
-| `all_to_all` |   4096 |               2048 |    2 |   107.14ms |                94.72ms |             34.26ms |               12.42ms |          36% |
-| `all_to_all` |   4096 |               2048 |    1 |   117.32ms |                87.75ms |             30.32ms |               29.56ms |          98% |
-| DeepEP       |   8192 |               4096 |    2 |   193.75ms |               165.14ms |             55.07ms |               28.60ms |          52% |
-| DeepEP       |   8192 |               4096 |    1 |   207.64ms |               160.70ms |             51.62ms |               46.93ms |          91% |
-| `all_to_all` |   8192 |               4096 |    2 |   211.76ms |               190.20ms |             60.64ms |               21.55ms |          36% |
-| `all_to_all` |   8192 |               4096 |    1 |   236.36ms |               183.46ms |             56.29ms |               52.90ms |          94% |
+| DeepEP       |    4Ki |                2Ki |    2 |    98.30ms |                81.17ms |             31.24ms |               17.14ms |          55% |
+| DeepEP       |    4Ki |                2Ki |    1 |   101.63ms |                75.67ms |             27.73ms |               25.96ms |          94% |
+| `all_to_all` |    4Ki |                2Ki |    2 |   107.14ms |                94.72ms |             34.26ms |               12.42ms |          36% |
+| `all_to_all` |    4Ki |                2Ki |    1 |   117.32ms |                87.75ms |             30.32ms |               29.56ms |          98% |
+| DeepEP       |    8Ki |                4Ki |    2 |   193.75ms |               165.14ms |             55.07ms |               28.60ms |          52% |
+| DeepEP       |    8Ki |                4Ki |    1 |   207.64ms |               160.70ms |             51.62ms |               46.93ms |          91% |
+| `all_to_all` |    8Ki |                4Ki |    2 |   211.76ms |               190.20ms |             60.64ms |               21.55ms |          36% |
+| `all_to_all` |    8Ki |                4Ki |    1 |   236.36ms |               183.46ms |             56.29ms |               52.90ms |          94% |
 
 The `all_to_all` steps took within 0.2% of the time of those in the `ep=8` table above, which ran on NCCL 2.30.7.
 
 DeepEP's steps took 8% to 13% less time than the `all_to_all` ones, and with 1 micro-batch less than the `all_to_all` ones with 2. Most of that came from the compute alone, 12% to 14% shorter without the `all_to_all` dispatcher's copies, sorts and sums, while DeepEP's dispatch and combine alone, which do that work in their kernels, still took 8% to 9% less time than the all-to-alls.
 
-With 2 micro-batches, though, DeepEP exposed more of its communication than the all-to-alls: 28.60ms against 21.55ms at 8192 tokens, and 17.14ms against 12.42ms at 4096, so its steps gained less than its compute alone did. These runs don't show why. The SMs aren't the cause: with 16 or 64 SMs instead of 32 the 8192-token step took ~194ms and ~195ms, and with 16 its dispatch and combine alone took 23% longer.
+With 2 micro-batches, though, DeepEP exposed more of its communication than the all-to-alls: 28.60ms against 21.55ms at 8Ki tokens, and 17.14ms against 12.42ms at 4Ki, so its steps gained less than its compute alone did. These runs don't show why. The SMs aren't the cause: with 16 or 64 SMs instead of 32 the 8Ki-token step took ~194ms and ~195ms, and with 16 its dispatch and combine alone took 23% longer.
 
 Over 1 node DeepEP's inter-node savings don't apply: across nodes it sends each token over the network once to each node of its experts, rather than once per expert, and that is where the `ep=32` all-to-alls above exposed 80% of their communication even with 2 micro-batches. That wasn't measured here.
 
@@ -494,12 +494,12 @@ Here is `pp` over 1 node with `pp=8`, 32 layers of Llama-3.1-8B, and micro-batch
 
 | virtual<br>stages | micro-<br>batches | tokens | overlap | bubble | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | ----------------: | ----------------: | -----: | ------: | -----: | ------------------: | ------------------: | --------------------: | -----------: |
-|                 2 |                16 |   8192 |       1 |  19.7% |                0.8% |             12.96ms |                6.10ms |          47% |
-|                 2 |                16 |   4096 |       1 |  19.2% |                0.9% |              7.57ms |                3.27ms |          43% |
-|                 2 |                32 |   4096 |       1 |   8.9% |                1.0% |             15.00ms |                7.28ms |          49% |
-|                 4 |                16 |   4096 |       1 |   8.9% |                1.5% |             14.13ms |                5.44ms |          38% |
-|                 2 |                16 |   8192 |       0 |  20.1% |                4.1% |             41.51ms |               33.01ms |          80% |
-|                 2 |                16 |   4096 |       0 |  18.8% |                4.4% |             21.19ms |               16.33ms |          77% |
+|                 2 |                16 |    8Ki |       1 |  19.7% |                0.8% |             12.96ms |                6.10ms |          47% |
+|                 2 |                16 |    4Ki |       1 |  19.2% |                0.9% |              7.57ms |                3.27ms |          43% |
+|                 2 |                32 |    4Ki |       1 |   8.9% |                1.0% |             15.00ms |                7.28ms |          49% |
+|                 4 |                16 |    4Ki |       1 |   8.9% |                1.5% |             14.13ms |                5.44ms |          38% |
+|                 2 |                16 |    8Ki |       0 |  20.1% |                4.1% |             41.51ms |               33.01ms |          80% |
+|                 2 |                16 |    4Ki |       0 |  18.8% |                4.4% |             21.19ms |               16.33ms |          77% |
 
 Notes:
 - tokens: per micro-batch.
@@ -526,27 +526,27 @@ Here is `pp` over 2 of the same 8x B200 nodes, with 8 400Gbps [EFA](README.md#ef
 
 | nodes | pp   | virtual<br>stages | micro-<br>batches | tokens | overlap | bubble | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | ----: | ---: | ----------------: | ----------------: | -----: | ------: | -----: | ------------------: | ------------------: | --------------------: | -----------: |
-|     1 |    2 |                 2 |                16 |   4096 |       1 |   2.3% |                0.4% |              3.69ms |                6.38ms |         173% |
-|     2 |    2 |                 2 |                16 |   4096 |       1 |   2.6% |                0.3% |             69.45ms |                4.90ms |           7% |
-|     1 |    2 |                 2 |                16 |   4096 |       0 |   3.0% |                0.3% |              6.11ms |                4.45ms |          73% |
-|     2 |    2 |                 2 |                16 |   4096 |       0 |   3.1% |                2.0% |             77.07ms |               30.21ms |          39% |
-|     1 |    2 |                 2 |                16 |   8192 |       1 |   2.6% |                0.1% |              6.75ms |                4.23ms |          63% |
-|     2 |    2 |                 2 |                16 |   8192 |       1 |   2.7% |                0.3% |            139.81ms |               11.18ms |           8% |
-|     1 |    2 |                 2 |                16 |   8192 |       0 |   3.0% |                0.2% |             10.99ms |                7.06ms |          64% |
-|     2 |    2 |                 2 |                16 |   8192 |       0 |   3.0% |                1.7% |            156.00ms |               56.55ms |          36% |
-|     2 |    8 |                 2 |                16 |   4096 |       1 |  18.7% |                2.6% |             71.36ms |                9.73ms |          14% |
-|     2 |    8 |                 2 |                16 |   4096 |       0 |  19.8% |                5.9% |             67.39ms |               22.01ms |          33% |
-|     2 |    8 |                 2 |                16 |   8192 |       1 |  20.0% |                3.2% |            142.05ms |               25.88ms |          18% |
+|     1 |    2 |                 2 |                16 |    4Ki |       1 |   2.3% |                0.4% |              3.69ms |                6.38ms |         173% |
+|     2 |    2 |                 2 |                16 |    4Ki |       1 |   2.6% |                0.3% |             69.45ms |                4.90ms |           7% |
+|     1 |    2 |                 2 |                16 |    4Ki |       0 |   3.0% |                0.3% |              6.11ms |                4.45ms |          73% |
+|     2 |    2 |                 2 |                16 |    4Ki |       0 |   3.1% |                2.0% |             77.07ms |               30.21ms |          39% |
+|     1 |    2 |                 2 |                16 |    8Ki |       1 |   2.6% |                0.1% |              6.75ms |                4.23ms |          63% |
+|     2 |    2 |                 2 |                16 |    8Ki |       1 |   2.7% |                0.3% |            139.81ms |               11.18ms |           8% |
+|     1 |    2 |                 2 |                16 |    8Ki |       0 |   3.0% |                0.2% |             10.99ms |                7.06ms |          64% |
+|     2 |    2 |                 2 |                16 |    8Ki |       0 |   3.0% |                1.7% |            156.00ms |               56.55ms |          36% |
+|     2 |    8 |                 2 |                16 |    4Ki |       1 |  18.7% |                2.6% |             71.36ms |                9.73ms |          14% |
+|     2 |    8 |                 2 |                16 |    4Ki |       0 |  19.8% |                5.9% |             67.39ms |               22.01ms |          33% |
+|     2 |    8 |                 2 |                16 |    8Ki |       1 |  20.0% |                3.2% |            142.05ms |               25.88ms |          18% |
 
 The columns are those of the table above, and `pp` is the pipeline-parallel degree.
 
-With `pp=2` and the sends overlapped, the sends took 19 and 21 times as long alone across the nodes as over 1 node, 69.45ms against 3.69ms at 4096 tokens and ~140ms against 6.75ms at 8192, and they still exposed only 4.90ms and 11.18ms, 0.3% of the compute alone at both token counts.
+With `pp=2` and the sends overlapped, the sends took 19 and 21 times as long alone across the nodes as over 1 node, 69.45ms against 3.69ms at 4Ki tokens and ~140ms against 6.75ms at 8Ki, and they still exposed only 4.90ms and 11.18ms, 0.3% of the compute alone at both token counts.
 
 Over 1 node the `pp=2` sends were so short, 3.69ms to 10.99ms in steps of 1.5s to 3.3s, that their comm cost, up to 173%, compares a few milliseconds with a few milliseconds.
 
-Batching the sends with `overlap_p2p_comm=0` mattered more across the nodes. With `pp=2` it exposed 5 to 6 times as much as overlapping them, 30.21ms against 4.90ms at 4096 tokens and 56.55ms against 11.18ms at 8192, and made the steps 2.0% and 1.6% longer. 25.93ms of the 30.21ms were exposed in the 1F1B phase. Over 1 node, batching the `pp=2` sends exposed 4.45ms, no more than overlapping them.
+Batching the sends with `overlap_p2p_comm=0` mattered more across the nodes. With `pp=2` it exposed 5 to 6 times as much as overlapping them, 30.21ms against 4.90ms at 4Ki tokens and 56.55ms against 11.18ms at 8Ki, and made the steps 2.0% and 1.6% longer. 25.93ms of the 30.21ms were exposed in the 1F1B phase. Over 1 node, batching the `pp=2` sends exposed 4.45ms, no more than overlapping them.
 
-With `pp=8`, where 2 of each group's 8 GPUs sent to the other node, the sends took 9 and 11 times as long alone as over 1 node with them overlapped, 71.36ms against 7.57ms at 4096 tokens and ~142ms against 12.96ms at 8192, and exposed 3 and 4 times as much: 9.73ms against 3.27ms and 25.88ms against 6.10ms, 2.6% and 3.2% of the compute alone. Each of its chunks has 2 layers, against 8 with `pp=2`, so each send has a quarter as much compute to overlap with. Batched, the `pp=8` sends exposed 22.01ms against 16.33ms over 1 node, 5.9% of the compute alone against 4.4%.
+With `pp=8`, where 2 of each group's 8 GPUs sent to the other node, the sends took 9 and 11 times as long alone as over 1 node with them overlapped, 71.36ms against 7.57ms at 4Ki tokens and ~142ms against 12.96ms at 8Ki, and exposed 3 and 4 times as much: 9.73ms against 3.27ms and 25.88ms against 6.10ms, 2.6% and 3.2% of the compute alone. Each of its chunks has 2 layers, against 8 with `pp=2`, so each send has a quarter as much compute to overlap with. Batched, the `pp=8` sends exposed 22.01ms against 16.33ms over 1 node, 5.9% of the compute alone against 4.4%.
 
 The bubble was the same across the nodes as over 1 node: 2.6% to 3.1% with `pp=2`, against 2.3% to 3.0% over 1 node and the 3.1% that (pp - 1) / (micro_batches * virtual_stages) gives, and 18.7% to 20.0% with `pp=8`, against 18.8% to 20.1% in the table above. So crossing the nodes cost only the exposed communication.
 
@@ -664,15 +664,28 @@ Next to the copy `zero` helped less than next to the matmuls, as the copy engine
 
 With the pattern's default of `calls=1`, a single collective next to 20ms of matmuls, the matmuls took as long as by themselves up to 128MiB under every policy, and at most 5.8% longer at 4GiB.
 
-In whole training steps, with 32 layers of Llama-3.1-8B, 8192 tokens per GPU and `--sym-mem`, `zero` didn't change how much `fsdp` exposed: `--sym-mem` already runs its 416MiB `all_gather`s on the copy engines, and its `reduce_scatter`s keep their kernels under every policy. `zero` cut `ds-zero3`'s exposed communication from about 40ms per step to about 35ms, over 3 runs of each, by moving its smaller `all_gather`s to the copy engines, but in nsys traces only about 1.3ms of that came from faster compute kernels: its `reduce_scatter` kernels, which keep their SMs under both policies, ran faster too.
+In whole training steps, with 32 layers of Llama-3.1-8B and activation checkpointing, here is the communication each step exposed under each CTA policy, with and without `--sym-mem`. The `ds-zero3` rows with `default` and `zero` under `--sym-mem` are the mean of 3 runs, with their range in brackets; the other rows are 1 run each:
+
+| pattern | `--sym-mem` | CTA policy | 32Ki tokens per GPU | 64Ki tokens per GPU |
+| :--- | :--- | :--- | ---: | ---: |
+| `fsdp` | no | `default` | 29.23ms | 37.07ms |
+| `fsdp` | yes | `default` | 29.37ms | 25.84ms |
+| `fsdp` | yes | `efficiency` | 22.19ms | 17.33ms |
+| `fsdp` | yes | `zero` | 18.57ms | 14.63ms |
+| `ds-zero3` | no | `default` | 61.42ms | 209.39ms |
+| `ds-zero3` | yes | `default` | 14.82ms (14.47-15.02) | 31.70ms (26.16-36.93) |
+| `ds-zero3` | yes | `efficiency` | 20.05ms | 23.74ms |
+| `ds-zero3` | yes | `zero` | 12.75ms (9.22-17.98) | 16.97ms (7.82-23.81) |
+
+By their compute alone the steps took about 2.86s with 32Ki tokens and 7.86s with 64Ki, so with `--sym-mem` no policy exposed more than 1.0% of a step. The policies differed by 2ms to 15ms, at most 0.4% of a step, which is about as much as `ds-zero3`'s exposed communication varied between its own runs of one policy, up to 16ms. What moved `ds-zero3` was `--sym-mem` itself, from 61ms to 15ms at 32Ki tokens and from 209ms to 32ms at 64Ki. `fsdp` gained from `--sym-mem` only at 64Ki tokens, from 37ms to 26ms.
 
 So on this node, over NVLink, try `--cta-policy zero` with `--sym-mem` when a collective that NCCL runs on many SMs, like `all_to_all`, runs next to compute-bound kernels for much of their time, with payloads from 256MiB up: it frees the SMs for the compute, while the collective's busbw may rise or fall. With smaller payloads the matmuls gain too, but the collectives lose more busbw, as the copy engines are slower to start. In a whole step the gain can be smaller, larger, or come from elsewhere than the SMs, as `fsdp` and `ds-zero3` show, so measure the step itself with `comm-compute-overlap-bench.py`'s patterns. None of this was measured across nodes.
 
-Whichever limit and policy a communicator gets, NCCL applies them to every collective for the whole run, and picks the CTAs under them from the collective's size and the topology, without knowing what compute runs next to it. But the best split of the SMs between communication and compute changes with the workload - the same 8-CTA limit made DDP's step slower with 8192 tokens per GPU and faster with 16384 in [DDP's exposed communication](#ddps-exposed-communication) - so a configuration that adapts to the workload is likely to do better than any fixed one, in training and in inference alike.
+Whichever limit and policy a communicator gets, NCCL applies them to every collective for the whole run, and picks the CTAs under them from the collective's size and the topology, without knowing what compute runs next to it. But the best split of the SMs between communication and compute changes with the workload - the same 8-CTA limit made DDP's step slower with 8Ki tokens per GPU and faster with 16Ki in [DDP's exposed communication](#ddps-exposed-communication) - so a configuration that adapts to the workload is likely to do better than any fixed one, in training and in inference alike.
 
 A few systems already adapt the split between communication and compute for their own fused kernels:
 
-- [COMET](https://arxiv.org/abs/2502.19811), ByteDance's MoE kernel system, which ByteDance says runs on its large clusters, picks one of several precompiled kernels by the input's shape: on H100 its best number of communication thread blocks (CTAs), out of H100's 132 SMs, rose from 18 to 26 as the sequence grew from 4096 to 16384 tokens at TP=8, and was 46 at TP=4 with EP=2.
+- [COMET](https://arxiv.org/abs/2502.19811), ByteDance's MoE kernel system, which ByteDance says runs on its large clusters, picks one of several precompiled kernels by the input's shape: on H100 its best number of communication thread blocks (CTAs), out of H100's 132 SMs, rose from 18 to 26 as the sequence grew from 4Ki to 16Ki tokens at TP=8, and was 46 at TP=4 with EP=2.
 - [ParallelKittens](https://arxiv.org/abs/2511.13940) searches for the best split for each input size, and found that smaller inputs need proportionally more SMs for communication.
 - [mKernel](https://github.com/uccl-project/mKernel) rebalances the split while its kernel runs, from how fast each side progresses.
 

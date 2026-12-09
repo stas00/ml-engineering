@@ -432,7 +432,7 @@ python comm-compute-overlap-bench.py --list-patterns
 
 #### Single-node examples
 
-More single-node examples, each on 8 GPUs. FSDP2 with Llama-3.1-8B's layers and 8192 tokens per rank:
+More single-node examples, each on 8 GPUs. FSDP2 with Llama-3.1-8B's layers and 8Ki tokens per rank:
 
 ```
 python -u -m torch.distributed.run --nproc_per_node 8 --rdzv_endpoint localhost:6000 --rdzv_backend c10d \
@@ -447,7 +447,7 @@ python -u -m torch.distributed.run --nproc_per_node 8 --rdzv_endpoint localhost:
     --set overlap_comm=1,communication_data_type=fp32
 ```
 
-Megatron-LM tensor parallelism with sequence parallelism over 8 GPUs, with 16384 tokens per tensor-parallel group:
+Megatron-LM tensor parallelism with sequence parallelism over 8 GPUs, with 16Ki tokens per tensor-parallel group:
 
 ```
 python -u -m torch.distributed.run --nproc_per_node 8 --rdzv_endpoint localhost:6000 --rdzv_backend c10d \
@@ -462,7 +462,7 @@ python -u -m torch.distributed.run --nproc_per_node 8 --rdzv_endpoint localhost:
     --seqlen 4096 --set dispatcher=deepep,micro_batches=2
 ```
 
-Megatron-LM's interleaved pipeline schedule over 8 GPUs, with 2 chunks of layers on each and 16 micro-batches of 4096 tokens:
+Megatron-LM's interleaved pipeline schedule over 8 GPUs, with 2 chunks of layers on each and 16 micro-batches of 4Ki tokens:
 
 ```
 python -u -m torch.distributed.run --nproc_per_node 8 --rdzv_endpoint localhost:6000 --rdzv_backend c10d \
@@ -542,7 +542,7 @@ footnote: To measure the collectives alone, without the compute, use [torch-dist
 
 The FSDP2 example with `--layers 32`, on an 8x B200 node (`torch=2.14.0+cu130`, `nccl=2.30.7`), gives:
 
-8192 tokens per rank, in sequences of 8192 - forward: 32 all_gather calls of 416MiB, 13GiB in all; backward: 32 all_gather calls of 416MiB, 13GiB in all; backward: 32 reduce_scatter calls of 416MiB, 13GiB in all:
+8Ki tokens per rank, in sequences of 8Ki - forward: 32 all_gather calls of 416MiB, 13GiB in all; backward: 32 all_gather calls of 416MiB, 13GiB in all; backward: 32 reduce_scatter calls of 416MiB, 13GiB in all:
 
 | phase    | compute<br>alone | comm<br>alone | overlapped | exposed<br>comm | compute<br>slowdown |
 | :------- | ---------------: | ------------: | ---------: | --------------: | ------------------: |
@@ -556,21 +556,23 @@ The overlapped column is the step with both the compute and the communication. T
 
 Before each trial the GPUs idle for 100ms. bf16 matmuls run a B200 at its power limit, and how fast they run there depends on what the GPU ran in the previous tens of ms: on an 8x B200 node, 20ms of 8192x8192x8192 matmuls took up to 17.5% longer right after other matmuls than after 100ms of idling; after that much idling, what had run before no longer mattered. Without the idle gap each trial starts from whatever the trial before it left behind: the `contention` pattern's matmuls alone, whose trials follow those of the collective alone, then took up to 6.6% longer at one payload than at another of the same run, with 20ms trials at both, against 0.1-0.2% with the gap.
 
-The training-step patterns changed little with or without the idle gap: with 32 layers of Llama-3.1-8B and 8192 tokens per rank, the gap changed the compute alone of `ddp`, `fsdp`, `ds-zero3` and `tp` by at most 0.78ms per step, and their exposed communication by at most 1.72ms.
+The training-step patterns changed little with or without the idle gap: with 32 layers of Llama-3.1-8B, activation checkpointing and 32Ki and 64Ki tokens per rank, the gap changed the compute alone of `ddp`, `fsdp`, `ds-zero3` and `tp` by at most 0.45% per step, and their exposed communication by at most 18ms, in either direction. The same `ddp` run at 32Ki tokens exposed 77ms one day and 57ms another, so both changes are within how much a run varies from day to day.
 
 The benchmark exits if a trial computes inf or NaN on any rank, in the step's output, its input gradient or a weight gradient: a matmul of inf and NaN draws less power than one of finite values, and so runs faster at the power cap, which makes the times invalid. The norms before attention and before the MLP keep the values finite, which without them grow with each layer until bf16 overflows.
 
 In the compute alone of the tensor, sequence and context parallelism patterns, `comm-compute-overlap-bench.py` replaces the output of each collective call with a stand-in: the output that the same call produced in a step with the collectives, so that the compute alone and the overlapped step compute on identical matrices.
 
-Keeping every output of a step takes memory: with `ep`, Qwen3-30B-A3B and 16384 tokens per GPU on an 8x B200 node, 124GiB per GPU, against 28GiB without them. So in `ep` the stand-in for each all-to-all's output is the input of the same all-to-all one layer earlier: with the balanced routing, each GPU sends a tensor of the same shape as the one it receives, with values drawn alike. It's taken from a layer earlier because the all-to-all's own input, just written, is still partly in the L2 cache: with it, the compute alone came out up to 0.63% faster with 2 micro-batches, while the input from a layer earlier kept it within the run-to-run spread of the stored outputs.
+Keeping every output of a step takes memory: with `ep`, Qwen3-30B-A3B and 16Ki tokens per GPU on an 8x B200 node, 124GiB per GPU, against 28GiB without them. So in `ep` both the overlapped step and the compute alone use a stand-in for each all-to-all's output: the input of the same all-to-all one layer earlier, and for a step's first layer that of the last layer in the step before. The all-to-alls still run in the overlapped step, but their output goes unused. With the balanced routing each GPU sends a tensor of the same shape as the one it receives, with values drawn alike, so both steps compute the same work on identical matrices.
 
-With [`cp-rsa`](../exposed-communication.md#other-parallelism-patterns), a context-parallel pattern based on ring attention, and 2048 tokens per GPU on an 8x B200 node, turning off its CUDA graphs (`--set cuda_graphs=0`) made the host take longer to queue each ring step's attention kernels than the GPU took to run them. In an NVIDIA [Nsight Systems](../../debug/pytorch.md#nvidia-nsight-systems) (`nsys`) trace of the compute alone, the compute stream ran kernels for ~133-136ms of trials that took ~173-249ms, over the 8 GPUs and 2 trials, and every kernel that followed an idle gap started within 4µs of the end of the call that launched it. The tracing itself adds host time to each launch: untraced, the compute alone took ~204ms.
+Both steps need the same stand-in, because the experts' forward matmuls run at the GPU's power limit, where their clock depends on the values they multiply. With the stand-in in the compute alone only, gpt-oss-20b's compute alone with 2 micro-batches came out 0.5% to 0.6% faster than with the stored outputs, against a run-to-run spread of 0.1% to 0.3%, and that difference went into the exposed communication. In an NVIDIA Nsight Compute profile those matmuls ran at 1456MHz on the stand-in against 1440MHz on the stored outputs, while the stand-in itself was read from memory: 1.6% of its reads hit the L2 cache. With the same stand-in in both steps, the exposed communication of each model came within the run-to-run spread of the stored outputs': for gpt-oss-20b with 2 micro-batches, 44.80ms against 45.00ms.
 
-In the same job, queuing each ring step's attention as a CUDA graph brought the compute alone down to ~144ms, and its trace had the compute stream busy for ~134-138ms of ~141-145ms. At 4096 tokens the graphs changed the compute alone by 0.2%, ~330ms against ~331ms.
+With [`cp-rsa`](../exposed-communication.md#other-parallelism-patterns), a context-parallel pattern based on ring attention, and 2Ki tokens per GPU on an 8x B200 node, turning off its CUDA graphs (`--set cuda_graphs=0`) made the host take longer to queue each ring step's attention kernels than the GPU took to run them. In an NVIDIA [Nsight Systems](../../debug/pytorch.md#nvidia-nsight-systems) (`nsys`) trace of the compute alone, the compute stream ran kernels for ~133-136ms of trials that took ~173-249ms, over the 8 GPUs and 2 trials, and every kernel that followed an idle gap started within 4µs of the end of the call that launched it. The tracing itself adds host time to each launch: untraced, the compute alone took ~204ms.
 
-When the GPU runs a step faster than the host can queue it, the compute alone measures the host: without the graphs, `cp-rsa` exposed 83% of its communication at 2048 tokens, against 40% with them in that job.
+In the same job, queuing each ring step's attention as a CUDA graph brought the compute alone down to ~144ms, and its trace had the compute stream busy for ~134-138ms of ~141-145ms. At 4Ki tokens the graphs changed the compute alone by 0.2%, ~330ms against ~331ms.
 
-nsys traces of the other patterns of [Other parallelism patterns](../exposed-communication.md#other-parallelism-patterns), each at its smallest token count, had the compute stream idle for 1.3-6.4% of the compute alone, except `ep` with Qwen3-30B-A3B and 2 microbatches at 4096 tokens, at 11.9-22.7%. That wait came from the tracing: untraced, its compute alone took 94.47ms, against 88.79-89.53ms of kernels in the trace, about as far above its kernels as the other patterns' compute alone.
+When the GPU runs a step faster than the host can queue it, the compute alone measures the host: without the graphs, `cp-rsa` exposed 83% of its communication at 2Ki tokens, against 40% with them in that job.
+
+nsys traces of the other patterns of [Other parallelism patterns](../exposed-communication.md#other-parallelism-patterns), each at its smallest token count, had the compute stream idle for 1.3-6.4% of the compute alone, except `ep` with Qwen3-30B-A3B and 2 microbatches at 4Ki tokens, at 11.9-22.7%. That wait came from the tracing: untraced, its compute alone took 94.47ms, against 88.79-89.53ms of kernels in the trace, about as far above its kernels as the other patterns' compute alone.
 
 #### Drawing the figures
 
@@ -648,6 +650,118 @@ nvcc -o p2pBandwidthLatencyTest p2pBandwidthLatencyTest.cu -I ../../../Common
 ```
 
 note: this repository reorganized its layout - the samples used to live under `Samples/` and are now under `cpp/`. If the `cd` fails, `find . -name p2pBandwidthLatencyTest.cu` will locate it. `Common` is still at the repository root, so the `-I` path is unchanged.
+
+### Finding slow links
+
+A link that works but runs slower than its peers - an accelerator with one of its NVLinks down, a NIC on a bad cable, a switch port dropping packets - slows every collective that crosses it, and a collective benchmark can't name it: [torch-dist-bench.py](torch-dist-bench.py) and [nccl-tests](#nccl-tests) report the slowest bandwidth for the whole group. To identify the slow link, measure each link on its own, one direction at a time, and compare it with the links of the same kind: the same accelerator pair on the other nodes, the same NIC on the other node pairs. The tools above do the measuring; this is how to point them at every link.
+
+#### Within a node
+
+[nvbandwidth](#nvbandwidth) copies between every pair of accelerators, one pair at a time, and each direction as its own copy:
+
+```bash
+./nvbandwidth -t device_to_device_memcpy_write_ce -t device_to_device_memcpy_read_ce
+```
+
+On an 8x H200 node, the first of its 2 matrices:
+
+```
+Running device_to_device_memcpy_write_ce.
+memcpy CE GPU(row) <- GPU(column) bandwidth (GB/s)
+           0         1         2         3         4         5         6         7
+ 0       N/A    396.38    396.36    396.34    396.34    396.38    396.32    396.27
+ 1    396.40       N/A    396.40    396.38    396.36    396.38    396.42    396.40
+ 2    396.45    396.34       N/A    396.45    396.42    396.45    396.43    396.43
+ 3    396.47    396.34    396.36       N/A    396.42    396.40    396.42    396.38
+ 4    396.42    396.31    396.36    396.29       N/A    396.43    396.42    396.43
+ 5    396.43    396.38    396.40    396.36    396.34       N/A    396.38    396.38
+ 6    396.40    396.32    396.36    396.31    396.36    396.38       N/A    396.32
+ 7    396.45    396.31    396.27    396.31    396.32    396.32    396.34       N/A
+```
+
+Each testcase prints a matrix of GB/s, and the line above it says which way it reads: `GPU(row) <- GPU(column)` for `write_ce`, whose rows are the receivers, and `GPU(row) -> GPU(column)` for `read_ce`, whose rows are the senders. Each cell is the median of 3 samples (`-i` sets how many). Run it on every node and compare each cell with the same cell on the other nodes, and with the other cells of its node:
+
+- one slow cell: the path between those 2 accelerators
+- a slow row, or a slow column: that accelerator's links, sending or receiving
+- a whole node slow: its NVSwitches or baseboard
+
+On a healthy 8x H200 node every cell of 3 runs was within 396.27-396.49 GB/s for `write_ce` and 393.62-394.02 for `read_ce`, a spread of 0.06% and 0.10%; the 2 testcases took 37-48 s.
+
+On 4 such nodes, run at the same time, the 224 cells of each testcase were within 395.96-396.49 GB/s and 393.47-394.02, a spread of 0.13% and 0.14%, and no NVLink error counter moved: no slow link inside any of them.
+
+On an HGX board of 8 accelerators each one's NVLinks go to the NVSwitches, not to the other accelerators - 18 links to 4 switches on H100/H200, to 2 on B200 - so a link that is down slows all the pairs of its accelerator, a row and a column, rather than one cell. Where each pair has its own link - AMD MI300X's xGMI, 4-accelerator HGX boards - a bad link is one cell; on AMD use [TransferBench](https://github.com/ROCm/TransferBench)'s `a2a` preset, which prints the same kind of matrix.
+
+The `_sm` testcases do the same copies with a kernel instead of the copy engines - on the H200 node 372-375 GB/s, 6% below the copy engines; `device_to_device_bidirectional_memcpy_write_ce` copies both ways at once and prints each direction (`Write1`, `Write2`) and their total, 783.5-783.8 GB/s there.
+
+Two commands complete the picture: `nvidia-smi nvlink -s` prints each link's speed, or `<inactive>` for a link that is down, and `nvidia-smi nvlink -e` its error counts - read them before and after the run, as only an increase during it says anything.
+
+#### Between nodes
+
+[`ib_write_bw`](../README.md#measuring-the-inter-node-fabric-on-its-own) measures one NIC to one NIC, out of accelerator memory with `--use_cuda=<gpu>`, on InfiniBand, RoCE and EFA (`-c SRD`). The distribution's `perftest` package is built without CUDA, so build it from source on each node:
+
+```bash
+git clone https://github.com/linux-rdma/perftest
+cd perftest
+./autogen.sh && ./configure CUDA_H_PATH=/usr/local/cuda/include/cuda.h && make -j
+```
+
+`configure` needs the `pciutils` headers (`apt-get install libpci-dev` on Debian and Ubuntu) and stops with "pciutils header files not found" without them.
+
+On a rail-optimized fabric NIC k of every node is cabled to the same leaf switch, and those NICs form rail k. Test each rail between the 2 nodes: NIC k on one node with NIC k on the other, all NICs at once, each on its own port, each with its buffer in the memory of the accelerator next to it. On InfiniBand `nvidia-smi topo -m` shows which NIC sits next to which accelerator, but on EFA it lists none of the NICs. There, compare their PCIe paths:
+
+```bash
+for d in /sys/class/infiniband/*; do
+  echo "$(basename $d) $(readlink -f $d/device)"; done
+for b in $(nvidia-smi --query-gpu=pci.bus_id --format=csv,noheader)
+do readlink -f /sys/bus/pci/devices/$(tr A-F a-f <<< ${b#0000}); done
+```
+
+A NIC and an accelerator whose paths share the same PCIe switch are neighbors. For one pair of nodes, NIC `k` and its neighbor accelerator `$GPU`:
+
+```bash
+# node A, the server
+./ib_write_bw -d $NIC -p $((18515+k)) --use_cuda=$GPU --report_gbits -D 10
+# node B, the client
+./ib_write_bw -d $NIC -p $((18515+k)) --use_cuda=$GPU --report_gbits -D 10 $NODE_A
+```
+
+On EFA add `-c SRD` to both commands.
+
+To cover every pair of nodes, pair them round-robin, so that every 2 nodes meet once and no node is in 2 pairs of a round: N-1 rounds of N/2 pairs for an even number N of nodes, the circle method that [SuperBench](https://www.usenix.org/system/files/atc24-xiong.pdf) and NVIDIA's ClusterKit use. With an odd N, add a dummy node, which makes N rounds; the node paired with the dummy sits that round out. Run all the pairs of a round at once: a switch that lost some of its uplinks slows the pairs only when they load it together.
+
+`-D 10` runs each test for 10 seconds, as the host-memory NIC check of Azure's [azurehpc-health-checks](https://github.com/Azure/azurehpc-health-checks/blob/c80a2bd2079cd098322184b677ee4dd4df188716/customTests/azure_ib_write_bw_non_gdr.nhc#L12) does. Left at its defaults - 5000 messages of 64 KiB, about 14 ms at 185 Gb/s - a test ends before the next pair of its round has started, and reads lower: on one 8x H200 node, 4 tests at once read 182.57-185.87 Gb/s with the defaults, a spread of 1.8%, and 188.13-188.31 Gb/s with `-D 10`, a spread of 0.1%. The client measures one direction, so run each pair twice, with the roles swapped.
+
+On 4 nodes of 8x H200, each with 16 EFA adapters of 200 Gbps (2 per accelerator, so 16 rails), the 3 rounds took about 45 s per direction. The median Gbps of the 16 adapters of each node pair, sender in the row:
+
+| sender \ receiver | node-0 | node-1 | node-2 | node-3 |
+| :---------------- | -----: | -----: | -----: | -----: |
+| node-0            |        | 182.13 | 182.05 | 182.00 |
+| node-1            | 182.09 |        | 192.51 | 192.50 |
+| node-2            | 182.53 | 193.01 |        | 193.00 |
+| node-3            | 182.38 | 192.48 | 192.48 |        |
+
+Each cell's 16 adapters were within 3.8 Gbps of each other with node-0 and within 0.6 Gbps without it.
+
+Compare each node's pairs with the pairs it isn't in first. Comparing each result with the median of its rail misses a slow node on a small cluster: with 4 nodes a node is in half of every rail's results, so the rail's median falls with it. Above, node-0's pairs read 182 Gbps and the others 192.5, and the median of each rail came out at about 188, less than 5% from either - nothing stood out. Against the pairs without it, node-0 is 5.4% below. Then compare each result with the others of its node pair and of its rail, to tell a NIC from its node:
+
+- a NIC slow with every partner: that NIC, its cable or its switch port
+- a pair slow on one rail only: the path between those 2 NICs
+- a node slow on every rail with every partner: the node
+- a pair slow only while the round runs: a shared uplink - run it alone to tell
+
+How far below the others is slow? The tools that judge one link at a time draw the line at 3-7%: AMD's TransferBench health check fails a GPU-to-GPU link below 97% of its expected rate, Microsoft's [SuperBench](https://github.com/microsoft/superbenchmark/blob/main/docs/user-tutorial/data-diagnosis.md) flags a metric more than 5% below its baseline, NVIDIA's [InfiniBand bring-up](https://networking-docs.nvidia.com/ibclusterbringupproc/performance-testing) wants the worst pair at 95% of line rate or better, and [ClusterKit](https://networking-docs.nvidia.com/hpcxum/2.52/running-clusterkit) marks a pair below 93% of the best one. So call a link inside a node a suspect at 3% below the median of its kind and a NIC at 5%: both are many times the noise measured above, 0.1% for `nvbandwidth` and 0.1% for `ib_write_bw -D 10`. Two wider margins answer other questions: the papers on slow training jobs, [Greyhound](https://www.usenix.org/system/files/atc25-wu-tianyuan.pdf) among them, call a job slow at 1.1 times its median, and NCCL's own InfiniBand check [flags a NIC](https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/diagnostics/ib_write_bw.cc#L371-L374) more than 30% off the median, which catches one at half its rate but not one 5% short.
+
+Rerun a suspect before calling it: most slowdowns in a shared cluster are congestion that passes ([Greyhound](https://www.usenix.org/system/files/atc25-wu-tianyuan.pdf) found 42 of 43 to be). Rerun its node pair 3 times without the other pairs of its round, still with every NIC of both nodes loaded, as in the round. Greyhound repeats its validation 3 times, and [Hostping](https://www.usenix.org/system/files/nsdi23-liu-kefei.pdf) calls a link flapping when 3 tests in a row disagree about it. Slow in all 3 reruns is slow - a NIC or a node, placed as above; slow in some is flapping, not healthy. As within a node, read the NIC error counters before and after: `symbol_error`, `link_downed`, `link_error_recovery` and `port_rcv_errors` under `/sys/class/infiniband/*/ports/*/counters/`, and `rdma -p statistic show` on EFA.
+
+To tell a slow node's NICs from its way into the fabric, loop them back inside the node: on a node of 16 NICs, NIC k to NIC k+8 for k from 0 to 7, server and client both on that node (`localhost` in place of the server's address), all at once. Node-0 above, rerun with node-1 3 times without the other pairs, read 182.07-182.48 Gbps every time while node-2 with node-3 read 192.45-193.01, so the other pairs weren't what held it back. Looped back inside itself it read 188.07-188.35 Gbps, the same as node-2's 188.17-188.35: its NICs, their PCIe and its accelerator memory kept up, and the shortfall showed only between nodes. EFA counted 15,034 retransmitted packets from node-0 over the rounds against 169-7,785 from the others - more, but 0.001% of the 1.34 billion or so it sent, too few to account for 5% by themselves.
+
+Load every NIC of a node at once, not one per accelerator. Its pair with node-1, rerun with 1 NIC, read 192.92-193.10 Gbps, like the others' 193.59-194.72; with 8 at once, one per accelerator, 193.47-193.63 against the others' 193.80-194.93; only with all 16 did it fall, to 180.28-183.50 Gbps per NIC, about 2.9 Tbps over the 16 against the others' 3.08. A node that can't carry its full load shows only under its full load.
+
+Rerun once an hour for 12 hours, node-0's pairs read 182.07-182.56 Gbps median every hour against the others' 192.59-192.63, 5.2-5.5% short each time: a slow node, not a flapping one.
+
+On InfiniBand with NVIDIA's HPC-X installed, [ClusterKit](https://networking-docs.nvidia.com/hpcxum/2.52/running-clusterkit) does these rounds itself, `-z` pairing accelerator i with accelerator i, and retests the pairs it finds below 93% of the best one.
+
+`ib_write_bw` needs an RDMA verbs device, one of the entries under `/sys/class/infiniband/`; fabrics without one, such as GPUDirect-TCPX, can run the same rounds through NCCL instead. In each round, run one `torch-dist-bench.py --collectives batch_isend_irecv` job per accelerator index of each node pair, with one rank on each node, all the jobs of the round at once; each job sends both ways at once. NCCL picks the NICs, so this test doesn't make sure that every NIC is loaded. On the 4 nodes above, with 2 NICs of 200 Gbps (25 GBps) per accelerator, the medians of the accelerator pairs at 16 GiB were 23.8-24.7 GBps, about one NIC's rate, with single results up to 36.6, and node-0's pairs read like the others: the test missed the shortfall that `ib_write_bw` found with all 16 NICs loaded.
 
 
 

@@ -10,7 +10,7 @@ siblings, yet a sustained matmul and memory copies at their speed. So this scrip
 workloads, which between them stand in for training and inference - a training step, a matmul like prefill's, and
 2 memory-bound ones like decode's - and reports how each GPU compares with the others in each:
 
-  1. step: runs the same training step on every GPU at once - 32 Llama-3.1-8B layers of one 8192-token sequence, forward
+  1. step: runs the same training step on every GPU at once - 32 Llama-3.1-8B layers of one 8Ki-token sequence, forward
      and backward in bf16, the layer of comm-compute-overlap-bench.py - with no communication between the GPUs
      while it's timed, so that each GPU's time is its own and not the slowest one's. Each step is followed by a
      100ms idle, as a training step's compute is by waits for communication or data, which a GPU's power management

@@ -1210,25 +1210,39 @@ As I have shown in these sections it should be possible to be able to do a back-
 
 ### How much inter-node bandwidth training needs
 
+TLDR: here is the least inter-node line rate per node, out of 400, 200, 100, 50 and 25GBps, with which a training step of Llama-3.1-8B's 32 layers, with full activation checkpointing, on 4 8x H200 nodes takes no more than 10% longer than its compute alone, without gradient accumulation. Tokens per GPU are the tokens of one micro-batch on one GPU, its micro-batch size times its sequence length:
+
+| tokens<br>per GPU | ZeRO-2 | ZeRO-3 | FSDP2<br>(ZeRO-3 mode) | FSDP2<br>(ZeRO-2 mode) |
+| ----------------: | -----: | -----: | ---------------------: | ---------------------: |
+|              32Ki | 50GBps | 25GBps |                 25GBps |                 25GBps |
+|              64Ki | 25GBps | 25GBps |                 25GBps |                 25GBps |
+
+And with gradient accumulation of 4 such micro-batches per optimizer step:
+
+| tokens<br>per GPU | ZeRO-2 | ZeRO-3 | FSDP2<br>(ZeRO-3 mode) | FSDP2<br>(ZeRO-2 mode) |
+| ----------------: | -----: | -----: | ---------------------: | ---------------------: |
+|              32Ki | 25GBps | 25GBps |                 25GBps |                 25GBps |
+|              64Ki | 25GBps | 25GBps |                 25GBps |                 25GBps |
+
+25GBps, one of each node's 16 EFA NICs, is the least these nodes could be set to, so in every cell but one even the slowest tested network kept the step under 10%: at 25GBps the step took at most 8.5% longer than its compute alone. The exception is ZeRO-2 with 32Ki tokens per GPU and no accumulation, which took 12.2% longer at 25GBps and 6.6% at 50GBps.
+
+Notes:
+
+- FSDP2 (ZeRO-3 mode) is FSDP2's default `reshard_after_forward=True` and FSDP2 (ZeRO-2 mode) its `reshard_after_forward=False`, as explained in [Parallelism network collectives](../training/model-parallelism/README.md#parallelism-network-collectives).
+- ZeRO-2 is with `"overlap_comm": true`. With DeepSpeed's default `false`, it needs 100GBps with 32Ki tokens per GPU and no accumulation, 50GBps with 32Ki tokens and accumulation, and 25GBps with 64Ki tokens.
+- A step's slowdown moved by 1 to 2 percentage points between rates in no particular direction - ZeRO-3 with 64Ki tokens took 4.5% longer at 400GBps and 2.6% at 50GBps - so differences that small are noise.
+
 It's critical to understand your particular model size and framework requirements with regard to network bandwidth, throughput and latency. If you underpay for network you will end up having idle GPUs and thus you wasted money and time. If you overpay for very fast network, but your GPUs are slow, then again you wasted money and time.
 
 If your network is very slow, your training is likely to be network-bound and many improvements in the training setup will not help improve performance.
 
-The minimal speed to prevent being network bound will depend on your particular training framework, but typically you'd want at least 400Gbps. Though we trained BLOOM on 50Gbps.
+The minimal speed to prevent being network bound will depend on your particular training framework, but typically you'd want at least 25 to 50GBps (200 to 400Gbps). Though we trained BLOOM on 6.25GBps (50Gbps).
 
 Frameworks that shard weights and optimizer states like [DeepSpeed](https://github.com/deepspeedai/DeepSpeed) w/ [ZeRO Stage-3](../training/model-parallelism/README.md#zero-data-parallelism) do a lot more traffic than frameworks like [Megatron-DeepSpeed](https://github.com/bigscience-workshop/Megatron-DeepSpeed) which do tensor and pipeline parallelism in addition to data parallelism. The latter ones send mostly activations across, plus the data-parallel gradients, and thus don't need as much bandwidth. But they are much more complicated to set up and run.
 
 Of course, an efficient framework will [overlap communications and compute](#comms-and-compute-overlap). So as long as the communication overhead is smaller than compute the network requirements are satisfied and don't have to be super fantastic.
 
-To get reasonable GPU throughput when training at scale (64+GPUs) with DeepSpeed ZeRO Stage 3 with V100s:
-
-1. 100Gbps is not enough
-2. 200-400Gbps is ok
-3. 800-1000Gbps is ideal
-
-[full details](https://github.com/deepspeedai/DeepSpeed/issues/2928#issuecomment-1463041491)
-
-Of course, the requirements are higher for A100 GPU nodes and even higher for H100s (but no such benchmark information has been shared yet for H100s; for an A100 data point see [Inter-node speed requirements to use ZeRO](../training/model-parallelism/README.md#inter-node-speed-requirements-to-use-zero)).
+In March 2023 the DeepSpeed team [answered](https://github.com/deepspeedai/DeepSpeed/issues/2928#issuecomment-1463041491) that ZeRO-3 training on 64 or more V100s gets reasonable throughput with 200-400Gbps (25-50GBps), not with 100Gbps (12.5GBps), and ideal throughput with 800-1000Gbps (100-125GBps). The TLDR at the start of this section answers the same question for 4 8x H200 nodes, and an A100 data point and the V100 measurements behind that answer are in [Inter-node speed requirements to use ZeRO](../training/model-parallelism/README.md#inter-node-speed-requirements-to-use-zero).
 
 When you benchmark `all_reduce` to check your network against these numbers, e.g. with [torch-dist-bench.py](benchmarks/README.md#torch-dist-bench), you may get results anywhere between 5Gbps and 6700Gbps (as of 2026-10), and the payload size matters as much as the hardware does - `busbw` climbs by orders of magnitude from a small payload to a large one on the very same setup. In the measured tables under [Inter-node speed depends on intra-node speed](#inter-node-speed-depends-on-intra-node-speed), at a 16GiB payload a single B200 node reaches ~839GBps and four nodes ~377GBps - about 6700Gbps and 3000Gbps - while at 32KiB those same runs report 2.17GBps and 0.64GBps. So always compare like payload with like.
 
@@ -1537,34 +1551,61 @@ The specs make inter-node networking look hopeless. On a P6-B200 node (AWS) each
 
 footnote: the spec for IB NDR400 for this type of a node is 50GBps per accelerator as well.
 
-The following table aggregates the `busbw` measurements for `all_reduce` measured with [torch-dist-bench.py](benchmarks/torch-dist-bench.py) on 1x and 4x P6-B200 nodes - 8x B200 per node, NVLink 5 inside, 8x 50GBps EFA v4 out - on `torch=2.14.0+cu130, cuda=13.0, nccl=2.30.7`, each column the mean of 2 sweeps, the rows sorted by payload, ascending. The `slowdown` column is the price of leaving the node, and the last one is the algorithm the 4-node run used at that payload, read from `NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=TUNING`:
+The following table aggregates the `busbw` measurements for `all_reduce` measured with [torch-dist-bench.py](benchmarks/torch-dist-bench.py) on 1x and 4x P6-B200 nodes - 8x B200 per node, NVLink 5 inside, 8x 50GBps EFA v4 out - on `torch=2.14.0+cu130, cuda=13.0, nccl=2.30.7`, each column the mean of 2 sweeps, the rows sorted by payload, ascending. The `slowdown` column is the price of leaving the node, and the last two are the algorithm and protocol NCCL picked by default at that payload on 1 node and on 4, with no `NCCL_ALGO` set, read from `NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=TUNING`:
 
-| payload | 1 node     | 4 nodes    | slowdown | 4-node algorithm |
-| ------: | ---------: | ---------: | -------: | :--------------- |
-|   32KiB |   2.17GBps |   0.64GBps |     3.4x | Tree LL          |
-|   64KiB |   3.95GBps |   1.26GBps |     3.1x | Tree LL          |
-|  128KiB |   8.07GBps |   2.33GBps |     3.5x | Tree LL          |
-|  256KiB |  15.57GBps |   3.97GBps |     3.9x | Tree LL          |
-|  512KiB |  29.07GBps |   6.97GBps |     4.2x | Tree LL128       |
-|    1MiB |  58.54GBps |  12.56GBps |     4.7x | Tree LL128       |
-|    2MiB | 104.27GBps |  20.82GBps |     5.0x | Tree LL128       |
-|    4MiB | 127.85GBps |  31.56GBps |     4.1x | Tree LL128       |
-|    8MiB | 195.60GBps |  49.73GBps |     3.9x | Tree LL128       |
-|   16MiB | 294.36GBps |  72.03GBps |     4.1x | Tree LL128       |
-|   32MiB | 362.00GBps | 142.50GBps |     2.5x | Ring LL128       |
-|   64MiB | 419.98GBps | 198.07GBps |     2.1x | Ring LL128       |
-|  128MiB | 591.14GBps | 260.25GBps |     2.3x | NVLSTree Simple  |
-|  256MiB | 658.63GBps | 282.60GBps |     2.3x | NVLSTree Simple  |
-|  512MiB | 703.38GBps | 310.96GBps |     2.3x | Ring Simple      |
-|    1GiB | 721.37GBps | 366.15GBps |     2.0x | Ring Simple      |
-|    2GiB | 739.47GBps | 371.24GBps |     2.0x | Ring Simple      |
-|    4GiB | 749.12GBps | 374.66GBps |     2.0x | Ring Simple      |
-|    8GiB | 832.48GBps | 376.05GBps |     2.2x | Ring Simple      |
-|   16GiB | 838.97GBps | 376.60GBps |     2.2x | Ring Simple      |
+| payload |     1 node |    4 nodes | slowdown | 1-node algorithm | 4-node algorithm |
+| ------: | ---------: | ---------: | -------: | :--------------- | :--------------- |
+|   32KiB |   2.17GBps |   0.64GBps |     3.4x | Ring LL          | Tree LL          |
+|   64KiB |   3.95GBps |   1.26GBps |     3.1x | Ring LL          | Tree LL          |
+|  128KiB |   8.07GBps |   2.33GBps |     3.5x | Ring LL          | Tree LL          |
+|  256KiB |  15.57GBps |   3.97GBps |     3.9x | Ring LL          | Tree LL          |
+|  512KiB |  29.07GBps |   6.97GBps |     4.2x | Ring LL          | Tree LL128       |
+|    1MiB |  58.54GBps |  12.56GBps |     4.7x | Ring LL          | Tree LL128       |
+|    2MiB | 104.27GBps |  20.82GBps |     5.0x | Ring LL          | Tree LL128       |
+|    4MiB | 127.85GBps |  31.56GBps |     4.1x | NVLS Simple      | Tree LL128       |
+|    8MiB | 195.60GBps |  49.73GBps |     3.9x | NVLS Simple      | Tree LL128       |
+|   16MiB | 294.36GBps |  72.03GBps |     4.1x | NVLS Simple      | Tree LL128       |
+|   32MiB | 362.00GBps | 142.50GBps |     2.5x | NVLS Simple      | Ring LL128       |
+|   64MiB | 419.98GBps | 198.07GBps |     2.1x | NVLS Simple      | Ring LL128       |
+|  128MiB | 591.14GBps | 260.25GBps |     2.3x | NVLS Simple      | NVLSTree Simple  |
+|  256MiB | 658.63GBps | 282.60GBps |     2.3x | NVLS Simple      | NVLSTree Simple  |
+|  512MiB | 703.38GBps | 310.96GBps |     2.3x | NVLS Simple      | Ring Simple      |
+|    1GiB | 721.37GBps | 366.15GBps |     2.0x | NVLS Simple      | Ring Simple      |
+|    2GiB | 739.47GBps | 371.24GBps |     2.0x | NVLS Simple      | Ring Simple      |
+|    4GiB | 749.12GBps | 374.66GBps |     2.0x | NVLS Simple      | Ring Simple      |
+|    8GiB | 832.48GBps | 376.05GBps |     2.2x | NVLS Simple      | Ring Simple      |
+|   16GiB | 838.97GBps | 376.60GBps |     2.2x | NVLS Simple      | Ring Simple      |
 
 The same nodes on `torch=2.9.1+cu130, nccl=2.27.7` agree within 0.5% from 1GiB up and pick the same algorithm at every payload, yet the middle of the 4-node column moved both ways with the NCCL version: on 2.27.7 it was 53% higher at 16MiB and 16% higher at 64MiB, but 10% lower at 32MiB. Each version reproduced its own numbers within 2% across sweeps, so this is the library, not noise - re-measure after a NCCL upgrade rather than carrying mid-size numbers over.
 
-At large payloads leaving the node costs about 2x, not 18x.
+Here is the same measurement on 1x and 4x P5en nodes (AWS) - 8x H200 per node, NVLink 4 inside, 16x 25GBps EFA out, so the same 400GBps per node as P6-B200 - on the same `torch=2.14.0+cu130, cuda=13.0, nccl=2.30.7`, each column the mean of 2 sweeps, the rows sorted by payload, ascending:
+
+| payload |     1 node |    4 nodes | slowdown | 1-node algorithm | 4-node algorithm |
+| ------: | ---------: | ---------: | -------: | :--------------- | :--------------- |
+|   32KiB |   3.21GBps |   0.69GBps |     4.7x | Ring LL          | Tree LL          |
+|   64KiB |   6.31GBps |   1.37GBps |     4.6x | Ring LL          | Tree LL          |
+|  128KiB |  12.38GBps |   2.50GBps |     5.0x | Ring LL          | Tree LL          |
+|  256KiB |  24.59GBps |   4.45GBps |     5.5x | Ring LL          | Tree LL128       |
+|  512KiB |  48.53GBps |   8.51GBps |     5.7x | Ring LL          | Tree LL128       |
+|    1MiB |  76.68GBps |  15.49GBps |     5.0x | Ring LL          | Tree LL128       |
+|    2MiB |  97.98GBps |  27.37GBps |     3.6x | NVLS Simple      | Tree LL128       |
+|    4MiB | 145.85GBps |  37.63GBps |     3.9x | NVLS Simple      | Tree LL128       |
+|    8MiB | 198.44GBps |  67.38GBps |     2.9x | NVLS Simple      | Tree LL128       |
+|   16MiB | 257.12GBps |  95.45GBps |     2.7x | NVLS Simple      | Tree LL128       |
+|   32MiB | 304.19GBps | 137.80GBps |     2.2x | NVLS Simple      | Ring LL128       |
+|   64MiB | 370.73GBps | 198.89GBps |     1.9x | NVLS Simple      | Ring LL128       |
+|  128MiB | 417.43GBps | 251.23GBps |     1.7x | NVLS Simple      | Ring LL128       |
+|  256MiB | 445.44GBps | 279.15GBps |     1.6x | NVLS Simple      | Ring LL128       |
+|  512MiB | 459.95GBps | 292.47GBps |     1.6x | NVLS Simple      | Ring Simple      |
+|    1GiB | 469.76GBps | 340.44GBps |     1.4x | NVLS Simple      | Ring Simple      |
+|    2GiB | 475.38GBps | 350.94GBps |     1.4x | NVLS Simple      | Ring Simple      |
+|    4GiB | 474.49GBps | 350.28GBps |     1.4x | NVLS Simple      | Ring Simple      |
+|    8GiB | 478.44GBps | 350.48GBps |     1.4x | NVLS Simple      | Ring Simple      |
+|   16GiB | 482.55GBps | 350.16GBps |     1.4x | NVLS Simple      | Ring Simple      |
+
+With the same 400GBps per node out, the 4 H200 nodes reach 350GBps from 2GiB up, 93% of the 4 B200 nodes' ~377GBps, while a single H200 node reaches 58% of a single B200 node's ~839GBps, so leaving the node costs H200 1.4x where it costs B200 2.2x: the closer the intra-node fabric is to the inter-node one, the less the node boundary costs. By model 2 below, the 16GiB reduction took `16GiB / (350.16GBps / 1.9375)` = 95.06ms, in which each node pushed `2*(32-1)/32 * 16GiB` = 31GiB out over its 400GBps, which takes 83.2ms - 88% of line rate, against B200's 94%.
+
+At large payloads leaving the node costs about 2x on B200 and 1.4x on H200, not 18x.
 
 The reason is that an inter-node NCCL collective does not stop using NVLink - it leans on it for nearly all of the data movement, and it keeps every NIC in the node busy at the same time. A ring, for example, visits all 8 accelerators of a node over NVLink before hopping to the next node, so only 1 hop in 8 crosses the slow links, and NCCL runs several rings at once, each leaving the node through a different accelerator's NIC. A hierarchical algorithm gets there differently: it reduces within each node first, sends only the reduced shard out over the network, and then broadcasts the result back inside each node.
 
@@ -1590,7 +1631,7 @@ Models 2 and 3 both fit the measurement, model 2 with the NICs at 94% of wire ra
 
 On these nodes the 4GiB selection is `Ring`: forcing `NCCL_ALGO=allreduce:ring` reproduced the default within 0.1% - ~375GBps both - while `NCCL_ALGO=allreduce:nvlstree`, a hierarchical algorithm, ran 18% slower at ~308GBps. So model 2 is what ran, with each NIC sustaining 94% of its line rate.
 
-NCCL's choice of algorithm is made per payload, as the table's `4-node algorithm` column shows: `Tree` up to 16MiB, `Ring` at 32-64MiB, `NVLSTree` at 128-256MiB and `Ring` again from 512MiB up. On this cluster the chooser is AWS's `NCCL_TUNER_PLUGIN=ofi` rather than NCCL's own tuner, and its own log line - `base Tuner is chosen for platform: p6-b200.48xlarge` - shows it keying off the instance type. A different instance gets a different tuner table, so the only way to know what your own runs pick is to read it in their own `NCCL_DEBUG` output.
+NCCL's choice of algorithm is made per payload, as the B200 table's last two columns show. On 4 nodes it picks `Tree` up to 16MiB, `Ring` at 32-64MiB, `NVLSTree` at 128-256MiB and `Ring` again from 512MiB up; on 1 node it picks `Ring` up to 2MiB and `NVLS` from 4MiB up. On 4 nodes the chooser is AWS's `NCCL_TUNER_PLUGIN=ofi` rather than NCCL's own tuner, and its own log line - `base Tuner is chosen for platform: p6-b200.48xlarge` - shows it keying off the instance type. On 1 node the same plugin logs `Context is not ready. Fall back to NCCL's tuner.` and NCCL's own tuner picks. A different instance gets a different tuner table, so the only way to know what your own runs pick is to read it in their own `NCCL_DEBUG` output.
 
 Either way, two effects rescue the inter-node case: the node's whole NIC bandwidth is used instead of a single link's, and only a fraction of the traffic crosses the slow links at all - 1 hop in 8 for this ring, 9.7% of the bytes for the hierarchical model. That is why the naive single-NIC arithmetic is wrong by 3.9x whichever algorithm runs. It is also why a fast intra-node fabric matters even for workloads whose bottleneck you would call inter-node - degrade NVLink and the inter-node numbers degrade with it.
 

@@ -291,11 +291,11 @@ Each rank must be given exactly one instance through `CUDA_VISIBLE_DEVICES`, and
 ```bash
 $ nvidia-smi -L
 [...]
-GPU 4: NVIDIA H200 (UUID: GPU-31f70a1b-dee6-617e-13c5-5c2a2fbe0013)
-  MIG 1g.35gb  Device 0: (UUID: MIG-e26b1e11-8424-5ef0-97a8-d87e519f7824)
-  MIG 1g.35gb  Device 1: (UUID: MIG-1a7d7808-5dcc-50fa-842c-2ceaa9f6e8ee)
-  MIG 1g.35gb  Device 2: (UUID: MIG-46c30315-dfa5-56d4-82f6-345f84b4d52d)
-  MIG 1g.35gb  Device 3: (UUID: MIG-6b4ff05d-689c-5bf3-8a51-3ff519c617ac)
+GPU 4: NVIDIA H200 (UUID: GPU-89230a87-f8d1-3c2b-488d-c924285555da)
+  MIG 1g.35gb  Device 0: (UUID: MIG-c162c515-ec8d-f15b-1d0d-903dbb4a8f85)
+  MIG 1g.35gb  Device 1: (UUID: MIG-a682fec9-da47-b943-ba84-3a3a6d60116f)
+  MIG 1g.35gb  Device 2: (UUID: MIG-cb591c82-6689-7b12-2433-aab8ec4c2dd8)
+  MIG 1g.35gb  Device 3: (UUID: MIG-1f103c56-d1cc-3746-5ddc-bc61b0a2ff87)
 ```
 
 Collect every rank-sized device on the node into one comma-separated variable - a GPU that is in MIG mode contributes its instances, a GPU that isn't contributes itself:

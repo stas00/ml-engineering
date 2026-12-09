@@ -66,6 +66,8 @@ rg -n '[0-9][kKmMgG]\b' --glob '*.md' --glob '*.py'
 
 Rule: a bare `K`/`M`/`B` is allowed **only when it counts items** (tokens, parameters, samples, vocab entries, ports, lines, GPUs, dollars). If the number denotes **bytes**, give it a real unit per Check 1 (e.g. prose "64M file" → "64MB file").
 
+Token counts of 1Ki and up (sequence lengths, tokens per GPU) are written with the binary prefix: `1Ki`, `2Ki`, `4Ki`, `8Ki`, `16Ki`, `32Ki`, `64Ki`, `128Ki` tokens, in prose and tables, never `32768` or `32K`/`32k`. The author, 2026-12-03: "use 32Ki and 64Ki tokens, here and everywhere else", "not just these 2 numbers, all token counts that are 8Ki and up", "the text should be human friendly and easy to read", and to "Should 2048 and 4096 become 2Ki and 4Ki too?": "of course and everywhere else". Values a reader types (`--tokens 32768`, `SEQ_LEN=32768`), code blocks and arithmetic operands stay numeric.
+
 Leave bare: parameter/token counts (`175B`, `125M`, `10K` params, `250k` vocab, `3k` tokens), dataset names (`openwebtext-10k`, `ADE20k`), literal command sizes (`bs=1G`, `-e 16G`), verbatim `ls`/`df` output, and raw numeric values (`fp16` max `64K`, `64k` ports, `20k` scrollback lines).
 
 ---

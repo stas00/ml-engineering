@@ -1,9 +1,12 @@
 import time
 import torch
-from transformers import AutoModelForCausalLM
+from transformers import AttentionInterface, AutoModelForCausalLM
+from transformers.integrations.sdpa_attention import (
+    sdpa_attention_forward,
+)
 
 MODEL = "meta-llama/Llama-3.1-8B"
-SEQ = 8192
+SEQ = 32768
 # MODEL = "NousResearch/Llama-3.2-1B"
 # SEQ = 512
 BATCH = 1
@@ -19,6 +22,12 @@ MODES = {
 }
 WORKLOADS = ("forward", "forward+backward", "forward+backward+optim")
 
+# Given transformers' "sdpa", a compiled model gets a materialized
+# causal mask, which keeps SDPA off its flash kernel. Under another
+# name SDPA gets no mask and is_causal=True, as in eager - exact
+# only for inputs without padding, as here.
+AttentionInterface.register("sdpa_causal", sdpa_attention_forward)
+
 
 def main():
     torch.set_float32_matmul_precision("high")
@@ -30,7 +39,9 @@ def main():
         is_optim = workload == "forward+backward+optim"
         eager = None
         for name, kwargs in MODES.items():
-            model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=DTYPE, attn_implementation="sdpa").to(device)
+            model = AutoModelForCausalLM.from_pretrained(
+                MODEL, dtype=DTYPE, attn_implementation="sdpa_causal"
+            ).to(device)
             model.train(is_training)
             if is_training:
                 model.config.use_cache = False
@@ -65,6 +76,9 @@ def main():
                 eager = steady
             print(f"{workload:22} {name:16} steady={steady * 1000:8.2f}ms cold={cold:7.2f}s speedup={eager / steady:.2f}x")
             del model, run, opt
+            # the CUDA graphs of reduce-overhead and max-autotune keep
+            # their memory pools until the compiled code is dropped
+            torch._dynamo.reset()
 
 
 if __name__ == "__main__":

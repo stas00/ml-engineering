@@ -7,7 +7,7 @@ In the modern Machine Learning the various approaches to parallelism are used to
 
 1. Overcome GPU memory limitations. Examples:
    - fit very large models - e.g., t5-11b is 45GB in just model params
-   - fit very long sequences - e.g., 128K context length for Llama 3.1 models
+   - fit very long sequences - e.g., 128Ki context length for Llama 3.1 models
 2. significantly speed up training - finish training that would take a year in hours
 
 We will first discuss in depth various 1D parallelism techniques and their pros and cons and then look at how they can be combined into 2D and 3D parallelism to enable an even faster training and to support even bigger models. Various other powerful alternative approaches will be presented.
@@ -351,7 +351,7 @@ One of the deficiencies of TP is that it's difficult to overlap its comms with c
 
 ## Sequence Parallelism
 
-ML tasks, such as DNA sequencing, may require training with very long sequence lengths (e.g. 256K), and even normal LLMs could be trained on sequences of 10k and longer.
+ML tasks, such as DNA sequencing, may require training with very long sequence lengths (e.g. 256Ki), and even normal LLMs could be trained on sequences of 10k and longer.
 
 Self-Attention, which is a key component of Transformers, has quadratic compute complexity with respect to sequence length for standard dense attention. Kernels that materialize the full sequence-by-sequence attention matrix also require quadratic temporary memory. Memory-efficient kernels such as [FlashAttention](https://arxiv.org/abs/2205.14135) avoid storing that matrix and keep attention memory linear in sequence length without removing the quadratic compute.
 
@@ -383,14 +383,14 @@ On the diagram:
 
 5. At the end another all-to-all collective transforms output context tensor of attention computation to sequence (N/P) parallel for subsequent operators (MLP MatMul, layer norm, etc.) in the remaining modules of transformer layer block.
 
-Example: Let's consider seqlen=8K, num_heads=128 and a single node of num_gpus=8
+Example: Let's consider seqlen=8Ki, num_heads=128 and a single node of num_gpus=8
 
-1. each GPU gets a 1K-long chunk of the original sequence (`8K/8`)
+1. each GPU gets a 1Ki-long chunk of the original sequence (`8Ki/8`)
 2. each GPU gets assigned 16 sub-heads (`128/8`)
-3. a. on gpu0 before `forward` the original sequence is gathered back into 8K tokens
+3. a. on gpu0 before `forward` the original sequence is gathered back into 8Ki tokens
    b. the attention computation is done on the first 16 sub-heads
 
-The same logic is performed on the remaining 7 GPUs, each computing 8k attention over its 16 sub-heads
+The same logic is performed on the remaining 7 GPUs, each computing 8Ki attention over its 16 sub-heads
 
 You can read the specifics of the very efficient comms [here](https://github.com/deepspeedai/DeepSpeed/tree/master/blogs/deepspeed-ulysses#significant-communication-volume-reduction).
 
@@ -766,7 +766,7 @@ Also the DeepSpeed team empirically [benchmarked a 176B model](https://github.co
 
 To remind the peak TFLOPS for NVIDIA V100 at fp16 is [125TFLOPS](https://www.nvidia.com/en-gb/data-center/tesla-v100/).
 
-But be careful here - this benchmark is for V100s! Which is about 2-3x slower than A100, and 4-8x slower than H100 for half-precision. So the comms have to be at least 4-8x faster for H100 nodes to match the above table at half precision. We need more benchmarks with more recent hardware.
+But be careful here - this benchmark is for V100s! Which is about 2-3x slower than A100, and 4-8x slower than H100 for half-precision. So the comms have to be at least 4-8x faster for H100 nodes to match the above table at half precision. For 4 8x H200 nodes, ZeRO-2, ZeRO-3 and FSDP2 were measured from 25 to 400GBps per node in [How much inter-node bandwidth training needs](../../network/README.md#how-much-inter-node-bandwidth-training-needs), and the communication each parallelism leaves exposed on 8x B200 nodes is in [Exposed Communication by Parallelism Pattern](../../network/exposed-communication.md).
 
 footnote: the 2-3x range is because the official specs claim 3x TFLOPS increase for V100->A100, and A100->H100 each, but users benchmarking the difference report at most 2.5x improvements.
 

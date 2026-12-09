@@ -21,7 +21,7 @@ python comm-compute-overlap-bench.py --list-patterns
 
 ### Single node examples
 
-- FSDP2 with Llama-3.1-8B layers and 8192 tokens per rank, on 8 GPUs:
+- FSDP2 with Llama-3.1-8B layers and 8Ki tokens per rank, on 8 GPUs:
 
 python -u -m torch.distributed.run --nproc_per_node 8 --rdzv_endpoint localhost:6000 --rdzv_backend c10d \
     comm-compute-overlap-bench.py --pattern fsdp --model llama-3.1-8b --tokens 8192
@@ -33,7 +33,7 @@ python -u -m torch.distributed.run --nproc_per_node 8 --rdzv_endpoint localhost:
     comm-compute-overlap-bench.py --pattern ds-zero2 --model path/to/config.json --tokens 4096,16384 \
     --set overlap_comm=1,communication_data_type=fp32
 
-- Megatron-LM tensor parallelism with sequence parallelism over 8 GPUs, 16384 tokens per tensor-parallel group:
+- Megatron-LM tensor parallelism with sequence parallelism over 8 GPUs, 16Ki tokens per tensor-parallel group:
 
 python -u -m torch.distributed.run --nproc_per_node 8 --rdzv_endpoint localhost:6000 --rdzv_backend c10d \
     comm-compute-overlap-bench.py --pattern sp-megatron --set tp=8 --tokens 16384
@@ -549,7 +549,7 @@ PATTERNS = {
             cp=("node", degree_setting, "the context-parallel degree, `node` for the GPUs of a node"),
             cuda_graphs=("1", bool_setting, "1 queues each ring step's attention, forward and backward, as one CUDA "
                          "graph, as the host takes longer to queue a step's SDPA and autograd kernels one by one than "
-                         "the GPU takes to run them with 2048 tokens per rank - 0 queues them one by one"))),
+                         "the GPU takes to run them with 2Ki tokens per rank - 0 queues them one by one"))),
     "ep": dict(
         about="MoE expert parallelism over groups of ep ranks, each with its own tokens and attention weights and an "
               "equal share of the experts, as Megatron-LM's alltoall token dispatcher runs it: an all_to_all sends "
@@ -1563,9 +1563,11 @@ class Comm:
     `real` False they stand in for the collectives without communicating, returning the output of the same call in
     the last step with real collectives - the n-th call of its name and shape since begin_step() - so that the
     compute alone computes on the same matrices as the overlapped step, which keeps every output of a step in memory.
-    A call given its input as `stand_in` returns instead the input of the previous call of its name and shape in the
-    step - a layer earlier, and so out of the L2 cache, which still holds part of the input just written - or its own
-    for the first call, and its output isn't kept. While `recording` is a list each collective is recorded into it,
+    A call given its input as `stand_in` returns instead, in the overlapped step as in the compute alone, the input
+    of the previous call of its name and shape - a layer earlier, or for a step's first layer the last layer's of the
+    step before - and its output isn't kept: a stand-in in the compute alone only didn't match the received values of
+    every layer, which set the clock of the power-capped matmuls, while the same stand-in in both steps leaves them
+    computing on identical matrices. While `recording` is a list each collective is recorded into it,
     so that replay() can queue the step's collectives alone"""
     def __init__(self, group):
         self.group = group
@@ -1578,7 +1580,7 @@ class Comm:
 
     def begin_step(self):
         """Starts counting the calls of each name and shape again, so that each call gets its own stand-in"""
-        self.call_index, self.previous = {}, {}
+        self.call_index = {}
 
     def peer(self, offset):
         """The global rank `offset` ranks after this one in the group, around the ring"""
@@ -1596,10 +1598,7 @@ class Comm:
         stand-in"""
         key = (name, tuple(shape), dtype)
         if stand_in is not None:
-            if self.real:
-                return torch.empty(shape, dtype=dtype, device=device())
-            out, self.previous[key] = self.previous.get(key, stand_in), stand_in
-            return out
+            return torch.empty(shape, dtype=dtype, device=device()) if self.real else self.previous_input(key, stand_in)
         index = self.call_index[key] = self.call_index.get(key, -1) + 1
         if not self.real:
             stand_in = self.stand_ins.get(key + (index,))
@@ -1636,11 +1635,20 @@ class Comm:
         out = self.empty(name, (full.shape[0] // self.size,) + tuple(full.shape[1:]), full.dtype)
         return self.collective("reduce_scatter", out, full, async_)
 
+    def previous_input(self, key, inp):
+        """The input of the previous call of `key`, or `inp` for the first one, keeping `inp` for the next"""
+        out, self.previous[key] = self.previous.get(key, inp), inp
+        return out
+
     def all_to_all(self, name, inp, async_=False, input_stand_in=False):
         """Sends the i-th of `inp`'s equal pieces along its first dimension to the group's rank i - with
-        `input_stand_in` the compute alone gets the input of the previous call as the output, as empty() says"""
+        `input_stand_in` both steps get the input of the previous call as the output, as the class docstring says"""
         out = self.empty(name, inp.shape, inp.dtype, inp if input_stand_in else None)
-        return self.collective("all_to_all", out, inp, async_)
+        if not (input_stand_in and self.real):
+            return self.collective("all_to_all", out, inp, async_)
+        stand_in = self.previous_input((name, tuple(inp.shape), inp.dtype), inp)
+        result = self.collective("all_to_all", out, inp, async_)
+        return (stand_in, result[1]) if async_ else stand_in
 
     def p2p(self, sends, recvs):
         """Queues the sends, (tensor, peer), and the receives, (buffer, peer), in one batch, returning a Handle - each
@@ -1656,12 +1664,20 @@ class Comm:
         return Handle(works)
 
     def replay(self, recorded, phase):
-        """Queues the recorded collectives of `phase` alone, one after the other, on buffers of their shapes"""
+        """Queues the recorded collectives of `phase` alone, one after the other, on buffers of their shapes. A
+        library call allocates its outputs, whose memory the caching allocator reuses only once the GPU is done with
+        them, so the host is kept at most 2 library calls ahead of the GPU: with no compute to wait for, it queued
+        so far ahead that the outputs filled the GPU's memory"""
+        queued = collections.deque()
         for p, op, *spec in recorded:
             if p != phase:
                 continue
             if op == "library":
                 Handle(spec[0]()[1]).wait()
+                queued.append(torch.cuda.Event())
+                queued[-1].record()
+                if len(queued) > 2:
+                    queued.popleft().synchronize()
                 continue
             if op == "p2p":
                 sends, recvs = spec
@@ -1680,19 +1696,21 @@ class Comm:
             self.collective(op, out, inp)
             self.real, self.recording, self.calls = real, recording, calls
 
-    def library_call(self, name, op, run, size):
+    def library_call(self, name, op, run, size, replay=None):
         """A collective of a library other than torch.distributed: run() queues it and returns its output and what to
-        wait() on before using it, or None if it blocks. With `real` False, returns the output of the same call in the
-        last real step instead. `size` is the bytes it was given to send, for the report"""
+        wait() on before using it, or None if it blocks. With `real` False, returns the output of the last real call of
+        its name and op instead: one output is kept per name and op, as DeepEP's expanded dispatch output is about
+        1GiB per layer at 32Ki tokens. `replay`, if given, queues the same call on buffers shared by every call of its
+        op, and is what replay() runs, so that the recording doesn't keep every call's input. `size` is the bytes it
+        was given to send, for the report"""
         key = (name, op)
-        index = self.call_index[key] = self.call_index.get(key, -1) + 1
         if not self.real:
-            return self.stand_ins[key + (index,)], Handle(None)
+            return self.stand_ins[key], Handle(None)
         out, work = run()
-        self.stand_ins[key + (index,)] = out
+        self.stand_ins[key] = out
         self.calls.append((self.phase, op, size))
         if self.recording is not None:
-            self.recording.append((self.phase, "library", run))
+            self.recording.append((self.phase, "library", replay or run))
         return out, Handle(work)
 
 def attention_forward(q, k, v, heads, kv, causal=True):
@@ -1945,8 +1963,10 @@ class GraphedAttention:
     GPU. The graphs compute on the layer's buffers: the forward adds the step's output into the layer's, and the
     backward adds the step's gradients into the layer's q gradient and writes those of k and v into the layer's
     buffer, so that nothing a graph allocates is used after it, and all the graphs of a step share one memory pool,
-    as they replay one after the other on one stream, in the order of their capture. The layer is passed in rather
-    than kept, as a reference cycle would keep the graphs' memory after the step is gone"""
+    as they replay one after the other on one stream, in the order of their capture. With activation checkpointing
+    the layers share one set of graphs and buffers, a RingGraphs, as each layer's backward follows its own recompute
+    and the shapes are the same in every layer; without it each layer has its own, which its backward needs. The
+    layer is passed in rather than kept, as a reference cycle would keep the graphs' memory after the step is gone"""
     def __init__(self, layer, s, kv):
         if layer.c.graph_pool is None:
             layer.c.graph_pool = torch.cuda.graph_pool_handle()
@@ -1957,17 +1977,17 @@ class GraphedAttention:
         side = torch.cuda.Stream()
         side.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(side):
-            qs, ks, vs, _ = layer.block(layer.q_buf, self.kv, s)
+            qs, ks, vs, _ = layer.block(layer.shared.q_buf, self.kv, s)
             qs, ks, vs, attn = attention_forward(qs, ks, vs, heads, kvh, causal=s == 0)
             torch.autograd.grad(attn, (qs, ks, vs), torch.ones_like(attn))
         torch.cuda.current_stream().wait_stream(side)
         self.fwd = torch.cuda.CUDAGraph()
         with torch.cuda.graph(self.fwd, pool=self.pool, capture_error_mode="thread_local"):
-            qs, ks, vs, self.rows_of = layer.block(layer.q_buf, self.kv, s)
+            qs, ks, vs, self.rows_of = layer.block(layer.shared.q_buf, self.kv, s)
             self.qs, self.ks, self.vs, self.attn = attention_forward(qs, ks, vs, heads, kvh, causal=s == 0)
             if s == 0:
-                layer.out_buf.zero_()
-            layer.out_buf[:, :, self.rows_of] += self.attn.detach()
+                layer.shared.out_buf.zero_()
+            layer.shared.out_buf[:, :, self.rows_of] += self.attn.detach()
 
     def forward(self, kv):
         # through .data, as a copy into the tensor itself would bump the version that autograd saved for its k and v
@@ -1977,19 +1997,24 @@ class GraphedAttention:
 
     def backward(self, layer):
         """Adds the step's q gradient into the layer's and writes its k and v gradients into the layer's buffer"""
-        dout = layer.dattn_buf[:, :, self.rows_of]
+        dout = layer.shared.dattn_buf[:, :, self.rows_of]
         if self.bwd is None:
             torch.autograd.grad(self.attn, (self.qs, self.ks, self.vs), dout, retain_graph=True)
             torch.cuda.synchronize()
             self.bwd = torch.cuda.CUDAGraph()
             with torch.cuda.graph(self.bwd, pool=self.pool, capture_error_mode="thread_local"):
                 gq, gk, gv = torch.autograd.grad(self.attn, (self.qs, self.ks, self.vs), dout, retain_graph=True)
-                layer.dq_buf[:, :, self.rows_of] += gq
-                rows = layer.dkv_buf.shape[1]
+                layer.shared.dq_buf[:, :, self.rows_of] += gq
+                rows = layer.shared.dkv_buf.shape[1]
                 kv_rows = slice(None) if gk.shape[2] == rows else slice(None, rows // 2)
-                layer.dkv_buf.zero_()
-                layer.dkv_buf[:, kv_rows] = torch.stack([gk[0].transpose(0, 1), gv[0].transpose(0, 1)])
+                layer.shared.dkv_buf.zero_()
+                layer.shared.dkv_buf[:, kv_rows] = torch.stack([gk[0].transpose(0, 1), gv[0].transpose(0, 1)])
         self.bwd.replay()
+
+class RingGraphs:
+    """The GraphedAttention of each ring step and the buffers they compute on, of one layer or of all the layers"""
+    def __init__(self):
+        self.graphs = {}
 
 class RingLayer(Layer):
     """A layer of ring attention as Transformer Engine's context parallelism with KV P2P runs it, the sequence split
@@ -1997,13 +2022,13 @@ class RingLayer(Layer):
     with causal attention each rank has the same compute. Each attention step computes the local q against one
     rank's k and v while they're sent on to the next rank, and backward sends them around again, with the gradients
     of k and v, which go on to the next rank one step later, until they reach the rank whose k and v they are. With
-    `cuda_graphs` each step's attention runs as CUDA graphs, see GraphedAttention"""
-    def __init__(self, c, shape, params, grads, seqlen, cuda_graphs=False):
+    `cuda_graphs` each step's attention runs as CUDA graphs, see GraphedAttention, those of `shared` if given"""
+    def __init__(self, c, shape, params, grads, seqlen, cuda_graphs=False, shared=None):
         super().__init__(shape, params, grads, seqlen)
         self.c = c
         self.ranks, self.rank = c.size, c.rank
         self.next, self.prev = c.peer(1), c.peer(-1)
-        self.cuda_graphs, self.graphs = cuda_graphs, {}
+        self.cuda_graphs, self.shared = cuda_graphs, shared or RingGraphs()
 
     def block(self, q, kv, s):
         """q and the k and v of step s: the local chunks against themselves, causally, and then either both local q
@@ -2028,11 +2053,11 @@ class RingLayer(Layer):
         kvs = [torch.stack([k.view(rows, kv, hd), v.view(rows, kv, hd)])]
         steps = []
         if self.cuda_graphs:
-            if not self.graphs:
-                self.q_buf, self.out_buf = torch.empty_like(q), torch.empty_like(q)
+            if not self.shared.graphs:
+                self.shared.q_buf, self.shared.out_buf = torch.empty_like(q), torch.empty_like(q)
             # through .data for the reason given in GraphedAttention.forward
-            self.q_buf.data.copy_(q)
-            out = self.out_buf
+            self.shared.q_buf.data.copy_(q)
+            out = self.shared.out_buf
         else:
             out = torch.zeros_like(q)
         for s in range(self.ranks):
@@ -2040,10 +2065,10 @@ class RingLayer(Layer):
                 kvs.append(self.c.empty("kv", kvs[0].shape))
                 sent = self.c.p2p([(kvs[s], self.next)], [(kvs[s + 1], self.prev)])
             if self.cuda_graphs:
-                if s not in self.graphs:
-                    self.graphs[s] = GraphedAttention(self, s, kvs[s])
-                self.graphs[s].forward(kvs[s])
-                steps.append(self.graphs[s])
+                if s not in self.shared.graphs:
+                    self.shared.graphs[s] = GraphedAttention(self, s, kvs[s])
+                self.shared.graphs[s].forward(kvs[s])
+                steps.append(self.shared.graphs[s])
             else:
                 qs, ks, vs, rows_of = self.block(q, kvs[s], s)
                 qs, ks, vs, attn = attention_forward(qs, ks, vs, heads, kv, causal=s == 0)
@@ -2075,12 +2100,12 @@ class RingLayer(Layer):
         torch.matmul(dh1.t(), a, out=gWo)
         dattn = (dh1 @ Wo).view(1, rows, heads, hd).transpose(1, 2)
         if self.cuda_graphs:
-            if self.graphs[0].bwd is None:
-                self.dattn_buf, self.dq_buf = torch.empty_like(dattn), torch.empty_like(dattn)
-                self.dkv_buf = torch.empty_like(own_kv)
-            self.dattn_buf.copy_(dattn)
-            self.dq_buf.zero_()
-            dq = self.dq_buf
+            if self.shared.graphs[0].bwd is None:
+                self.shared.dattn_buf, self.shared.dq_buf = torch.empty_like(dattn), torch.empty_like(dattn)
+                self.shared.dkv_buf = torch.empty_like(own_kv)
+            self.shared.dattn_buf.copy_(dattn)
+            self.shared.dq_buf.zero_()
+            dq = self.shared.dq_buf
         else:
             dq = torch.zeros_like(dattn)
         kv_now, dkv = own_kv, None
@@ -2098,7 +2123,7 @@ class RingLayer(Layer):
             if self.cuda_graphs:
                 step.backward(self)
                 # the next step's graph overwrites the buffer while this step's gradients are sent on
-                contribution = self.dkv_buf if s > 0 else self.dkv_buf.clone()
+                contribution = self.shared.dkv_buf if s > 0 else self.shared.dkv_buf.clone()
             else:
                 qs, ks, vs, attn, rows_of = step
                 gq, gk, gv = torch.autograd.grad(attn, (qs, ks, vs), dattn[:, :, rows_of])
@@ -2370,21 +2395,25 @@ class DeepEPLayer(EPLayer):
         handle, buffer, send = self.handles[i], self.buffer, m["send"]
         if name in ("dispatch", "combine grad"):
             weights = m.get("topk") if name == "dispatch" else None
-            def run():
+            def run_on(x):
                 recv, _, recv_weights, _, event = buffer.dispatch(
-                    send, handle=handle, topk_weights=weights, num_sms=self.num_sms,
+                    x, handle=handle, topk_weights=weights, num_sms=self.num_sms,
                     async_with_compute_stream=async_, do_expand=True)
                 return (recv, recv_weights), event if async_ else None
             op = "dispatch"
         else:
-            def run():
-                out, _, event = buffer.combine(send, handle=handle, num_sms=self.num_sms,
+            def run_on(x):
+                out, _, event = buffer.combine(x, handle=handle, num_sms=self.num_sms,
                                                async_with_compute_stream=async_)
                 return out, event if async_ else None
             op = "combine"
+        shape, dtype, c = tuple(send.shape), send.dtype, self.c
+        # the replay closes over the shape alone, as a closure over `send` would keep every layer's input to the end
+        replay = lambda: run_on(c.buffer(f"replay {op}", shape, dtype))
         # the token copies each delivers, as all_to_all sends them, though DeepEP sends a token once per rank
         copies = self.top_k if op == "dispatch" else 1
-        return self.c.library_call(f"{name} {i}", op, run, send.numel() * send.element_size() * copies)
+        return self.c.library_call(f"{name} {i}", op, lambda: run_on(send),
+                                   send.numel() * send.element_size() * copies, replay)
 
     def route(self, m, weights):
         m["topk"] = weights.float()
@@ -2749,7 +2778,9 @@ STEPS = {
     "sp-ulysses": lambda settings, shape, tokens, seqlen, layers: SeqStep(UlyssesLayer, "sp", settings["sp"], shape,
                                                                           tokens, layers, ("heads", "kv")),
     "cp-rsa": lambda settings, shape, tokens, seqlen, layers: SeqStep(
-        functools.partial(RingLayer, cuda_graphs=settings["cuda_graphs"]), "cp", settings["cp"], shape, tokens, layers,
+        functools.partial(RingLayer, cuda_graphs=settings["cuda_graphs"],
+                          shared=None if args.no_activation_checkpointing else RingGraphs()),
+        "cp", settings["cp"], shape, tokens, layers,
         ()),
     "ep": EPStep,
     "pp": PPStep,
