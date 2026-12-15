@@ -62,6 +62,8 @@ I've been compiling this information mostly for myself so that I could quickly f
 
 1. **[Resources](resources)** - LLM/VLM chronicles
 
+1. **[Tools](tools.md)** - an index of the tools this book provides: benchmarks, scripts and helper libraries.
+
 
 ## Updates
 

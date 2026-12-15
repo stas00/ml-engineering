@@ -54,6 +54,8 @@ testing/README.md
 
 resources/README.md
 
+tools.md
+
 contributors.md
 
 courses/lesson-learned/README.md
