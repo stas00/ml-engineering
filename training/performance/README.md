@@ -461,6 +461,24 @@ As the model allocates and frees tensors, the GPU memory could fragment. That is
 Environment variable `PYTORCH_ALLOC_CONF` comes to help and allows you to replace the default memory allocation mechanisms with more efficient ones. For more information see [Memory management](https://docs.pytorch.org/docs/stable/notes/cuda.html#memory-management). I found `PYTORCH_ALLOC_CONF=expandable_segments:True` to be extremely helpful when the code performs a lot of tensor reshaping, which would normally massively fragment the GPU memory.
 
 
+### Pinned CPU memory is rounded up to a power of 2
+
+Pinned CPU memory is memory the operating system can't swap out, so the accelerator can copy to and from it directly. PyTorch allocates it for `pin_memory=True`, `tensor.pin_memory()` and `save_on_cpu(pin_memory=True)` from a caching allocator, which keeps freed blocks for reuse and by default rounds every request up to the next power of 2. A request just above a power of 2 gets almost twice what it asked for, e.g., a 1.43GiB tensor takes a 2GiB block. When a training run keeps a lot of data in pinned CPU memory, e.g. [offloaded activation checkpoints](#offloading-the-activation-checkpoints-to-cpu-memory) or the tensors that FSDP2 and DeepSpeed ZeRO offload to CPU memory, up to half of that memory can be wasted, and the node can easily run out of CPU memory.
+
+DeepSpeed 0.20+ can pin with its own allocator instead, which doesn't round: set `DS_PIN_MEMORY_BACKEND=native`.
+
+On PyTorch 2.14+ you can turn the rounding off before launching the training:
+
+```bash
+export PYTORCH_ALLOC_CONF=pinned_max_round_threshold_mb:0
+```
+
+`pinned_max_round_threshold_mb` is the size, in MiB, up to which a pinned allocation is still rounded up. Larger allocations get exactly the size requested, and their blocks are still cached for reuse. With 0, no allocation is rounded. If you already set `PYTORCH_ALLOC_CONF`, separate the options with a comma, e.g. `PYTORCH_ALLOC_CONF=expandable_segments:True,pinned_max_round_threshold_mb:0`.
+
+On an H200 with PyTorch 2.14.0, `save_on_cpu(pin_memory=True)` offloaded 80 tensors of 544MiB each, the size of Llama-70B's 80 activation checkpoints at 34Ki tokens per accelerator. By default each was rounded up to 1GiB, so they took 80GiB of pinned CPU memory, against 42.5GiB with the rounding off. That is 37.5GiB wasted on each accelerator, and 300GiB on a node of 8 accelerators.
+
+Caveat emptor: with exact sizes a freed block can serve only a request no larger than itself. When the sizes of the pinned allocations change from step to step, e.g. with sequences of varying length, a request can miss the cache, so a new block gets pinned, which is slow, while the freed one stays cached. On PyTorch 2.14.0 a freed 3MiB block followed by a 3.9MiB request left 6.90MiB of pinned memory with the rounding off, against 4MiB with it on. Small buffers, e.g. the pinned batches of the `DataLoader`, lose few bytes to rounding and gain more from reuse, so in some workloads a value slightly above 0 works better: it rounds only the small allocations and keeps the large ones exact. Benchmark your workload with each setting: compare the step time, and the pinned memory that `torch.cuda.host_memory_stats()` reports - `allocated_bytes.current` for how much is held, and `num_host_alloc` for how many blocks were pinned.
+
 
 ### Batch sizes
 
@@ -574,6 +592,12 @@ It wraps the model's checkpoint function in PyTorch's [`save_on_cpu(pin_memory=T
 Offloading lowers the peak memory usage only if the activation checkpoints are among the tensors held at that peak. If the peak occurs in `backward`, where gradients dominate, the peak barely moves: Qwen3-1.7B at 32Ki tokens frees 3.5GiB after `forward`, yet its peak drops only from 11.13GB to 10.16GB.
 
 There are two costs. The offloaded tensors now sit in CPU memory, which adds up over a node: Llama-70B at a 3M-token sequence split over 32 accelerators with [Arctic Long Sequence Training](../model-parallelism/README.md#arctic-long-sequence-training) needs 915GiB of CPU memory per node for the offloaded activation checkpoints alone. And the copies run on the same CUDA stream as the compute, with no prefetch ahead of `backward`, so each step gets slower.
+
+The 915GiB counts the activation checkpoints at their exact size. By default PyTorch rounds each pinned allocation up to a power of 2, so each accelerator's 1.43GiB per layer takes 2GiB, and the node needs 1280GiB. Sizes that are already a power of 2, like the 1GiB per layer of the Qwen3-8B example above, lose nothing. On PyTorch 2.14+ turn the rounding off before launching the training - [Pinned CPU memory is rounded up to a power of 2](#pinned-cpu-memory-is-rounded-up-to-a-power-of-2) explains the setting, and when a value slightly above 0 works better:
+
+```bash
+export PYTORCH_ALLOC_CONF=pinned_max_round_threshold_mb:0
+```
 
 footnote: as of 2026-10 this is an inefficient implementation: both copies run on the compute stream, and nothing is prefetched ahead of `backward`. The [`ActivationOffloadManager`](https://github.com/Snowflake-AI-Research/Arctic-Platform/blob/4f50c5bbea3f1ba102daba675bd480796c6dfea5/arctic_platform/model/implementations/gpu/activation_offload.py#L175) of [Arctic Platform](https://github.com/Snowflake-AI-Research/Arctic-Platform) has close to 0 overhead, because it copies on CUDA streams separate from the compute stream, so the copies overlap with compute, and it prefetches each layer's activation checkpoint ahead of its `backward`.
 
