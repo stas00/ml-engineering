@@ -463,7 +463,11 @@ Environment variable `PYTORCH_ALLOC_CONF` comes to help and allows you to replac
 
 ### Pinned CPU memory is rounded up to a power of 2
 
-Pinned CPU memory is memory the operating system can't swap out, so the accelerator can copy to and from it directly. PyTorch allocates it for `pin_memory=True`, `tensor.pin_memory()` and `save_on_cpu(pin_memory=True)` from a caching allocator, which keeps freed blocks for reuse and by default rounds every request up to the next power of 2. A request just above a power of 2 gets almost twice what it asked for, e.g., a 1.43GiB tensor takes a 2GiB block. When a training run keeps a lot of data in pinned CPU memory, e.g. [offloaded activation checkpoints](#offloading-the-activation-checkpoints-to-cpu-memory) or the tensors that FSDP2 and DeepSpeed ZeRO offload to CPU memory, up to half of that memory can be wasted, and the node can easily run out of CPU memory.
+Pinned CPU memory is memory the operating system can't swap out, so the accelerator can copy to and from it directly. PyTorch allocates it for `pin_memory=True`, `tensor.pin_memory()` and `save_on_cpu(pin_memory=True)` from a caching allocator, which keeps freed blocks for reuse and by default rounds every request up to the next power of 2. A request just above a power of 2 gets almost twice what it asked for, e.g. a 1.43GiB tensor takes a 2GiB block. When a training run keeps a lot of data in pinned CPU memory, e.g. [offloaded activation checkpoints](#offloading-the-activation-checkpoints-to-cpu-memory) or the tensors that FSDP2 and DeepSpeed ZeRO offload to CPU memory, up to half of that memory can be wasted, and the node can easily run out of CPU memory.
+
+To appreciate the magnitude of the potential waste, consider offloading the activation checkpoints of Llama-70B at 66Ki tokens per GPU. With PyTorch 2.14.0 on an 8x H200 node we end up with 1280GiB of allocated CPU memory instead of 660GiB: 620GiB of CPU memory wasted. If you also offload the optimizer states (790GiB), the total of 2070GiB (`1280+790`) will hit cpu_oom on a node with 2TB of CPU memory, whereas without the waste the total of 1450GiB (`660+790`) fits just fine and leaves room for an even longer sequence length.
+
+footnote: 660GiB of checkpoints is `66Ki_seqlen*8Ki_hidden*80_layers*2_bytes*8_gpus/1024`, and 790GiB of Adam states is `70.6B_params*12_bytes/1024^3`
 
 DeepSpeed 0.20+ can pin with its own allocator instead, which doesn't round: set `DS_PIN_MEMORY_BACKEND=native`.
 
@@ -474,8 +478,6 @@ export PYTORCH_ALLOC_CONF=pinned_max_round_threshold_mb:0
 ```
 
 `pinned_max_round_threshold_mb` is the size, in MiB, up to which a pinned allocation is still rounded up. Larger allocations get exactly the size requested, and their blocks are still cached for reuse. With 0, no allocation is rounded. If you already set `PYTORCH_ALLOC_CONF`, separate the options with a comma, e.g. `PYTORCH_ALLOC_CONF=expandable_segments:True,pinned_max_round_threshold_mb:0`.
-
-On an H200 with PyTorch 2.14.0, `save_on_cpu(pin_memory=True)` offloaded 80 tensors of 544MiB each, the size of Llama-70B's 80 activation checkpoints at 34Ki tokens per accelerator. By default each was rounded up to 1GiB, so they took 80GiB of pinned CPU memory, against 42.5GiB with the rounding off. That is 37.5GiB wasted on each accelerator, and 300GiB on a node of 8 accelerators.
 
 Caveat emptor: with exact sizes a freed block can serve only a request no larger than itself. When the sizes of the pinned allocations change from step to step, e.g. with sequences of varying length, a request can miss the cache, so a new block gets pinned, which is slow, while the freed one stays cached. On PyTorch 2.14.0 a freed 3MiB block followed by a 3.9MiB request left 6.90MiB of pinned memory with the rounding off, against 4MiB with it on. Small buffers, e.g. the pinned batches of the `DataLoader`, lose few bytes to rounding and gain more from reuse, so in some workloads a value slightly above 0 works better: it rounds only the small allocations and keeps the large ones exact. Benchmark your workload with each setting: compare the step time, and the pinned memory that `torch.cuda.host_memory_stats()` reports - `allocated_bytes.current` for how much is held, and `num_host_alloc` for how many blocks were pinned.
 
