@@ -203,7 +203,7 @@ TFU has three pros against HFU computation:
 
 TFU has three cons against HFU computation:
 
-1. It needs the Tensor Core clock as its reference clock, which no API reports and NVIDIA publishes for only some GPUs. The maximum SM clock that the NVIDIA Management Library (NVML) reports is 6-8% higher on H100, H200 and B200, and 3% on GB200 and GB300, so a TFU computed with it reads nearly that much low, as the NVIDIA post's does on B200, GB200 and GB300, for which NVIDIA publishes no Tensor Core clock. A framework that keeps a table of peak TFLOPS for MFU can derive the Tensor Core clock from the peak, the SM count and the FLOPs per clock per SM, as in [How to calculate theoretical TFLOPS](../../compute/accelerator/README.md#how-to-calculate-theoretical-tflops).
+1. It needs the Tensor Core clock as its reference clock, which no API reports and NVIDIA publishes for only some GPUs. The maximum SM clock that the NVIDIA Management Library (NVML) reports is 6-9% higher on H100, H200, B200 and B300, and 3% on GB200 and GB300, so a TFU computed with it reads nearly that much low, as the NVIDIA post's does on B200, GB200 and GB300, for which NVIDIA publishes no Tensor Core clock. A framework that keeps a table of peak TFLOPS for MFU can derive the Tensor Core clock from the peak, the SM count and the FLOPs per clock per SM, as in [How to calculate theoretical TFLOPS](../../compute/accelerator/README.md#how-to-calculate-theoretical-tflops).
 2. It gives a FLOP rate only when the job runs a single precision, by multiplying TFU by that precision's dense peak: on an H100 a TFU of 0.5 is 495 TFLOPS in BF16 and 990 in FP8. When a job mixes precisions, the FLOP rate needs the share of Tensor Core time spent in each, while HFU's comes straight from its FLOP count and the step time.
 3. It is harder to collect. The only thing MFU and HFU measure is the step time, which the training loop measures itself and which is already in step across the ranks. TFU's counters come from outside the training loop: from a separate program such as NVIDIA's Data Center GPU Manager (DCGM) or `nvidia-smi`, or from a thread that samples them, and the framework then has to get those readings, line them up with its steps and combine them across the ranks.
 
@@ -344,7 +344,7 @@ So TFU measured with a counted clock is an HFU that needs no manual FLOP count:
 
 - **Use TFU to triage:** compare similar jobs and flag the ones with low Tensor Core utilization, without knowing what model they run, then profile those to find out why.
 - **Report MFU:** keep MFU for the number you report, since it doesn't credit recomputation.
-- **HFU above TFU:** check the FLOP formula and the peak it divides by first, then whether TFU's reference clock is NVML's maximum SM clock, which makes TFU read 3-8% low. [The paper](https://arxiv.org/abs/2605.20799) traced two such cases to errors in a training framework's FLOP formula, one of which reported an MFU of 24.5% against a TFU of 15.6%, which can't be right, since MFU can't exceed HFU and HFU should match TFU.
+- **HFU above TFU:** check the FLOP formula and the peak it divides by first, then whether TFU's reference clock is NVML's maximum SM clock, which makes TFU read 3-9% low. [The paper](https://arxiv.org/abs/2605.20799) traced two such cases to errors in a training framework's FLOP formula, one of which reported an MFU of 24.5% against a TFU of 15.6%, which can't be right, since MFU can't exceed HFU and HFU should match TFU.
 - **HFU well below TFU:** check whether its FLOP count misses any recomputation, and whether the TFU came from DCGM, whose clock reads high on GPUs at their power limit.
 
 
@@ -859,7 +859,7 @@ A GEMM decomposes into `C` thread blocks, `C = ceil(m/Tm) * ceil(n/Tn)` for a `T
 speedup = ceil(C/S1) / ceil(C/S2)
 ```
 
-gives us a plot, which is a staircase, not a line. For example, B300 ships in at least two SKUs, with **148** and **152** SMs - same silicon, same clock, an SM ratio of `152/148` = **1.027**:
+gives us a plot, which is a staircase, not a line. For example, B300 has **148** SMs and GB300 **152**, both cut from the 160-SM Blackwell Ultra die. Their SM ratio is `152/148` = **1.027**, and if they ran at the same clock - they don't, see below - the waves would go:
 
 | thread blocks | waves @148 | waves @152 | speedup | what happens                              |
 | ------------: | ---------: | ---------: | ------: | :---------------------------------------- |
@@ -880,7 +880,7 @@ So **an SM count does not tell you a throughput advantage** without your shapes,
 
 A published peak is an **aggregate over the whole part**, never a per-SM rate: B300's 2250TFLOPS bf16 is what all 148 SMs deliver together, about 15.2 each. A single-wave matmul is bounded by that per-SM rate alone.
 
-**And the count is SKU-dependent, so the published peak moves with it.** NVIDIA gives 160 SMs for "the full GPU implementation", with the caveat that "available SM count and HBM capacity varies by SKU" - the same gap the [cache table](../../compute/accelerator/README.md#caches) records a generation back, `GH100 full implementation` at 144 against `H100 SXM`'s 132. Both measured B300 SKUs ship below the full die, and a B200 SKU also reads 148. Dividing each published figure by 148 and scaling to 152 gives what the other SKU is entitled to publish:
+**And the count is SKU-dependent, so the published peak moves with it.** NVIDIA gives 160 SMs for "the full GPU implementation", with the caveat that "available SM count and HBM capacity varies by SKU" - the same gap the [cache table](../../compute/accelerator/README.md#caches) records a generation back, `GH100 full implementation` at 144 against `H100 SXM`'s 132. B300 enables 148 of the 160 and GB300 152, and B200, a Blackwell rather than Blackwell Ultra GPU, also has 148. Dividing each published B300 figure by 148 and scaling to 152 gives what 152 SMs would deliver at B300's clock:
 
 | dtype | published | per SM (/148) | at 152 SMs |
 | :---- | --------: | ------------: | ---------: |
@@ -889,7 +889,7 @@ A published peak is an **aggregate over the whole part**, never a per-SM rate: B
 | mxfp4 |     13500 |         91.22 |      13865 |
 | nvfp4 |     13500 |         91.22 |      13865 |
 
-Every dtype moves by that same 1.027x, which leaves a corollary: **NVIDIA publishes one set of numbers for `B300 SXM`, and two real SKUs cannot both match them.** If 2250 belongs to the 148-SM part then the 152-SM part is entitled to 2311; if it belongs to the 152-SM part then the 148-SM one reaches only 2191. So a peak quoted without its SM count is approximate for at least one of the parts sold under that name. Note the asymmetry: that 2.7% gap in *published* peak is exact, while the gap in *achievable* throughput is the staircase above - nothing, 2x, or 2.7% depending entirely on shape.
+Every dtype moves by that same 1.027x, yet GB300's published bf16 peak is 2500, not 2311. Worked back through the [TFLOPS formula](../../compute/accelerator/README.md#how-to-calculate-theoretical-tflops), the remaining 8.2% means a Tensor Core clock of 2008MHz against B300's 1856MHz in the [clock table](../../compute/accelerator/README.md#clock-speed); NVIDIA publishes neither clock, and GB300's 152 SMs come from its users, not from NVIDIA. So a peak can't be carried from one part to another by the SM count alone. Note the asymmetry: the SM count's 2.7% share of the gap in *published* peak is exact arithmetic, if GB300 has 152 SMs, while its share of the gap in *achievable* throughput is the staircase above - nothing, 2x, or 2.7% depending entirely on shape.
 
 To get the SM count of your accelerator:
 

@@ -11,31 +11,31 @@ A practical guide to deciding whether a GPU generation upgrade is worth its cost
 | Attention kernel (HF auto-select) | FlashAttention-3 | FlashAttention-4 (beta) |                 — |
 | Peak bf16 TFLOPS (theoretical)    | 989              | 2250                    |         **2.28×** |
 | Peak fp8 TFLOPS (theoretical)     | 1979             | 4500                    |             2.27× |
-| HBM capacity (usable) HBM3e       | ~141GiB          | ~180GiB                 |             1.28× |
+| HBM capacity (usable)             | ~141GiB          | ~180GiB                 |             1.28× |
 | HBM bandwidth                     | 4.8TBps          | 8.0TBps                 |             1.67× |
-| TDP                               | 700W             | 1000W                   |             1.43× |
+| Power limit                       | 700W             | 1000W                   |             1.43× |
 
 Theoretical peak TFLOPS is [a ceiling nobody hits in practice](../../training/performance/README.md#tflops-as-a-performance-metric) — see the [MAMF numbers below](#mamf-the-realistic-ceiling-not-the-marketing-number) for what's actually achievable. Full spec tables (all dtypes, all vendors, memory, power, clocks): [ml-engineering accelerator spec tables](../../compute/accelerator/README.md#tflops-comparison-table).
 
 ## MAMF: the realistic ceiling, not the marketing number
 
-**MAMF (Maximum Achievable Matmul FLOPS)** is the actual best-case `matmul` throughput measured on real hardware/software (perfectly-aligned max-size shapes, no sparsity) — as opposed to the theoretical peak that's physically unreachable. Use it to sanity-check whether your own training TFLOPS have room left to optimize, or whether you're already near the ceiling (measure MAMF on your own GPUs with [`mamf-finder.py`](../../compute/accelerator/benchmarks/mamf-finder.py)). Source and full comparison across multiple vendors: [MAMF comparison table](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-matmul-flops-comparison-table).
+**MAMF (Maximum Achievable Matmul FLOPS)** is the actual best-case `matmul` throughput measured on real hardware/software (the best shape a search finds, no sparsity) — as opposed to the theoretical peak that's physically unreachable. Use it as the bound for short bursts; for sustained training throughput compare against its [sustainable counterpart, MSMF (Maximum Sustainable Matmul FLOPS)](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-flops), what the GPU holds once it is saturated at its power limit (measure both on your own GPUs with [`mamf-finder.py`](../../compute/accelerator/benchmarks/mamf-finder.py)). Source and full comparison across multiple vendors: [MAMF comparison table](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-matmul-flops-comparison-table).
 
 **BF16:**
 
-| Accelerator   | MAMF (TFLOPS) | Theoretical | Efficiency |
-| ------------- | ------------: | ----------: | ---------: |
-| H100/H200 SXM |         794.5 |         989 |      80.3% |
-| B200 SXM      |        1745.0 |        2250 |      77.6% |
+| Accelerator | MAMF (TFLOPS) | MSMF (TFLOPS) | Theoretical (TFLOPS) | MAMF efficiency | MSMF efficiency |
+| ----------- | ------------: | ------------: | -------------------: | --------------: | --------------: |
+| H200 SXM    |           850 |           755 |                  989 |           85.9% |           76.3% |
+| B200 SXM    |          1737 |          1439 |                 2250 |           77.2% |           64.0% |
 
 **FP8:**
 
-| Accelerator | MAMF (TFLOPS) | Theoretical | Efficiency |
-| ----------- | ------------: | ----------: | ---------: |
-| H200 SXM    |        1453.4 |        1979 |      73.4% |
-| B200 SXM    |        3432.5 |        4500 |      76.3% |
+| Accelerator | MAMF (TFLOPS) | MSMF (TFLOPS) | Theoretical (TFLOPS) | MAMF efficiency | MSMF efficiency |
+| ----------- | ------------: | ------------: | -------------------: | --------------: | --------------: |
+| H200 SXM    |          1525 |          1354 |                 1979 |           77.1% |           68.4% |
+| B200 SXM    |          3350 |          2788 |                 4500 |           74.4% |           62.0% |
 
-Takeaway: the *achievable* bf16 ratio (1745/794.5 = **2.20×**) tracks the theoretical 2.28× closely because efficiency is similar on both chips (80.3% vs 77.6%). In fp8 the achievable ratio is actually *higher* than theoretical (~3433/~1453 = **2.36×**) because B200's fp8 path is relatively more mature (76.3%) than H200's (73.4%). Either way, **2.2–2.4× is the realistic matmul-only ceiling** for this upgrade — real training throughput will land below that once attention scaling, dense-GEMM maturity, and communication overhead are factored in (the [worked example below](#worked-example-meta-llamallama-31-8b-training-step-fa3-vs-fa4) shows exactly how much below, and why).
+Takeaway: the *achievable* bf16 ratio (1737/850 = **2.04×**) falls short of the theoretical 2.28× because H200 reaches a higher share of its peak (85.9%) than B200 (77.2%); in fp8 it's 3350/1525 = **2.20×** against a theoretical 2.27× (77.1% vs 74.4%). Sustained, the ratio is lower still: MSMF gives 1439/755 = **1.91×** in bf16 and 2788/1354 = **2.06×** in fp8. So **about 1.9–2.1× is a rough matmul-only guide** for this upgrade, not a ceiling: in the bf16 [worked example below](#worked-example-meta-llamallama-31-8b-training-step-fa3-vs-fa4), a right-sized 8Ki step reaches only ~1.7×, while steps of 128Ki and longer, where attention dominates, reach ~2.0×.
 
 ## Decision framework, part 1 — do you need a new dtype?
 
@@ -233,20 +233,25 @@ If you use [FSDP](../../training/model-parallelism/README.md) for scaling — it
 
 Everything above compared two *generations* (Hopper → Blackwell). A within-generation refresh — e.g. B200 → **B300** ("Blackwell Ultra") — is a different, usually smaller, decision. The same two-part decision framework applies — [part 1 (do you need a new dtype?)](#decision-framework-part-1--do-you-need-a-new-dtype) and [part 2 (is it worth it on performance?)](#decision-framework-part-2--is-it-worth-it-on-performance) — but the answers shift in predictable ways.
 
-| spec                               | B200 SXM    | B300 SXM      | ratio    |
-| ---------------------------------- | ----------: | ------------: | -------: |
-| bf16 / fp8 TFLOPS (theoretical)    | 2250 / 4500 |   2250 / 4500 |     1.0× |
-| mxfp4 / nvfp4 TFLOPS (theoretical) | 9000 / 9000 | 13500 / 13500 |     1.5× |
-| bf16 MAMF (achievable)             |        1745 |          1769 |   ~1.01× |
-| HBM (usable)                       |     ~180GiB |       ~288GiB | **1.6×** |
-| HBM bandwidth                      |     8.0TBps |       8.0TBps |     1.0× |
-| TDP                                |       1000W |         1300W |     1.3× |
+The table below compares the two GPUs' specs and measured `matmul` throughput. MSMF, the [sustainable counterpart of MAMF](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-flops), was measured at each GPU's power limit: 1000W on the B200, and 1100W on the HGX B300 node the measurements come from (a DGX B300 caps its B300s at 1000W).
+
+| Spec                               | B200 SXM    | B300 SXM      | Ratio (B300/B200) |
+| ---------------------------------- | ----------: | ------------: | ----------------: |
+| bf16 / fp8 TFLOPS (theoretical)    | 2250 / 4500 |   2250 / 4500 |              1.0× |
+| mxfp4 / nvfp4 TFLOPS (theoretical) | 9000 / 9000 | 13500 / 13500 |              1.5× |
+| bf16 MAMF / MSMF (measured)        | 1737 / 1439 |   1955 / 1522 |   ~1.13× / ~1.06× |
+| fp8 MAMF / MSMF (measured)         | 3350 / 2788 |   3755 / 2976 |   ~1.12× / ~1.07× |
+| mxfp4 MAMF / MSMF (measured)       | 6183 / 5222 |   6710 / 5731 |   ~1.09× / ~1.10× |
+| nvfp4 MAMF / MSMF (measured)       | 6746 / 5627 |   9083 / 7428 |   ~1.35× / ~1.32× |
+| HBM capacity (usable)              |     ~180GiB |       ~270GiB |          **1.5×** |
+| HBM bandwidth                      |     8.0TBps |       8.0TBps |              1.0× |
+| Power limit                        |       1000W |    1000–1100W |          1.0–1.1× |
 
 What this means for the should-you-upgrade framework:
 
-- **[Part 1](#decision-framework-part-1--do-you-need-a-new-dtype) (do you need a new dtype?) rarely fires.** B300 introduces no dtype B200 lacks. The one thing that *can* act like a part-1 gap is **memory**: 288 vs 180GiB (1.6×) is a big jump, so a model/config that can't be made to fit a B200 node even with parallelism may fit a B300 node outright.
-- **[Part 2](#decision-framework-part-2--is-it-worth-it-on-performance) (is it worth it on performance?): the only real compute uplift is fp4 (1.5×)** — bf16/fp8 are unchanged, so B300 mainly pays off for low-precision inference/training and for the extra memory.
-- **Software-maturity risk is low.** Same architecture family (`sm_100`), same FA4/kernel stack — none of the "switching too early" cost from the cross-generation case.
+- **[Part 1](#decision-framework-part-1--do-you-need-a-new-dtype) (do you need a new dtype?) rarely fires.** B300 introduces no dtype B200 lacks, but its native FP64 falls from 37 to about 1.25TFLOPS per GPU (296 and 10TFLOPS for eight, on [NVIDIA's HGX page](https://www.nvidia.com/en-us/data-center/hgx/)), so it is a downgrade for double-precision work: NVIDIA's [HPC-Benchmarks notes](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/hpc-benchmarks) say B300 "has low native FP64 throughput" and that their HPL benchmark supports FP64 emulation on it (the Ozaki-II scheme). The one thing that *can* act like a part-1 gap is **memory**: ~270 vs ~180GiB (1.5×) is a big jump, so a model/config that can't be made to fit a B200 node even with parallelism may fit a B300 node outright.
+- **[Part 2](#decision-framework-part-2--is-it-worth-it-on-performance) (is it worth it on performance?): the only *compute*-spec uplift is fp4 (1.5×)** — the bf16/fp8 peaks are unchanged, though the measured MAMF and MSMF are 13% and 6% higher in bf16 and 12% and 7% in fp8 (MSMF at 1100W against 1000W). B300 mainly pays off for low-precision inference/training and for the extra memory. Even in fp4 the measured MSMF gain is 1.32× in nvfp4 (torch 2.14.1+cu132 on the B300, 2.14.0+cu130 on the B200, so this ratio mixes software stacks) and 1.10× in mxfp4, not 1.5×.
+- **Software-maturity risk is low for bf16/fp8.** Same architecture family (Blackwell; B300 is compute capability 10.3, `sm_103`, against B200's `sm_100`), same FA4/kernel stack — none of the "switching too early" cost from the cross-generation case. fp4 is the exception: nvfp4 reaches B300's faster `sm_103a` path with cuBLAS 13.4 (torch 2.14.1+cu132) but not with 13.1 (torch 2.14.0+cu130), and torch's mxfp4 kernel doesn't use it yet (notes 19 and 20 under the [MAMF table](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-matmul-flops-comparison-table)).
 
 ## Reproduce this benchmark
 
