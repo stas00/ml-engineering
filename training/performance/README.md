@@ -11,6 +11,7 @@ In certain situations your modeling team may ask you to choose some hyper parame
 
 - HFU: Hardware FLOPS Utilization
 - MFU: Model FLOPS Utilization
+- TFU: Tensor Flop Utilization
 
 ### MACs vs FLOP vs FLOPS vs FLOP/s
 
@@ -146,7 +147,7 @@ Now, say, you measured your actual training loop's performance and it was 400TFL
 HFU = 400/989 = 40%
 ```
 
-If you didn't use activation recomputation feature (not repeating `forward`) your HFU and MFU would be the same. If you did use it, MFU will be lower than HFU, because MFU counts only the theoretical `forward`/`backward` FLOPs while HFU also counts the extra recomputation FLOPs.
+If your training recomputed nothing, your HFU and MFU would be the same. If it recomputed anything, e.g. `forward` with activation recomputation, MFU will be lower than HFU, because MFU counts only the theoretical `forward`/`backward` FLOPs while HFU also counts the extra recomputation FLOPs.
 
 For example [Megatron-LM](https://github.com/NVIDIA/Megatron-LM) published the following stats for A100-80GB:
 
@@ -178,6 +179,173 @@ But, do not fear, if you have trouble comparing your results with competing resu
 Most of the training/finetuning regimes use a mixed precision, yet when MFU/HFU are calculated the fastest format's compute is used. For example, for a BF16-mixed precision training some parts of the compute are done in BF16, yet others in FP32! but we measure the FLOPS as if everything was done in BF16, which, of course, leads to a very imprecise measurement. Ideally, each segment of the compute will be measured separately to account to when which format was used. The reason it sort of works is because the smaller format compute usually dominates those mixed precision training regimes.
 
 Moreover, depending on the cluster setup - in particular storage IO and network IO are heavily involved, the same software may deliver different MFUs, because not all clusters are created equal. Therefore it's OK to compare your particular setup's MFU before and after the optimization, but it's very difficult to compare your setup's MFU to another team's cluster's MFU.
+
+### TFU
+
+Tensor Flop Utilization (TFU) estimates the share of the peak Tensor Core throughput that a workload achieves. Tensor Cores are the units that run the matrix multiplications, which make up nearly all the FLOPs of training a transformer. TFU counts every matrix multiplication the Tensor Cores run, the recomputed ones included, so it measures HFU, not MFU, but it is read from the GPU's own counters instead of being computed from an estimated FLOP formula and measured time. [Instant GPU Efficiency Visibility at Fleet Scale](https://arxiv.org/abs/2605.20799) defines TFU, under the name Overall FLOP Utilization (OFU), and measures its accuracy, and NVIDIA's post [Measure GPU Compute Efficiency at Scale with NVIDIA Tensor Flop Utilization](https://developer.nvidia.com/blog/measure-gpu-compute-efficiency-at-scale-with-nvidia-tensor-flop-utilization/) shows how to collect it. TFU combines two counters:
+
+1. Tensor Core activity: the fraction of cycles the Tensor Cores are busy.
+2. The SM clock: the clock of the streaming multiprocessors (SMs), the GPU's compute units, which drops below its maximum when the GPU hits its power or thermal limit.
+
+```
+TFU = Tensor_Core_activity * min(SM_clock / Reference_clock, 1)
+```
+
+The reference clock is the clock at which the published peak TFLOPS is reached. On H100 SXM the Tensor Cores boost to at most 1830MHz in BF16, FP16, FP8 and TF32, according to Table 3 of NVIDIA's [H100 white paper](https://resources.nvidia.com/en-us-hopper-architecture/nvidia-h100-tensor-c), and at that clock their 132 SMs reach the published dense BF16 peak of 989 TFLOPS. H200 SXM has the same SMs and peak, so the same 1830MHz applies. For all other work the SM boosts to 1980MHz, so the SM clock can read above the reference clock, and the `min` keeps such a reading from counting as more than the peak. For other GPUs, use the Tensor Core Clock column of the [clock table](../../compute/accelerator/README.md#clock-speed). The clock ratio turns busy cycles into a share of the peak: Tensor Cores that are busy every cycle at 1500MHz on an H100 run 1500 of the 1830 cycles a microsecond that the peak assumes, so they deliver `1500 / 1830 = 0.82` of its peak, 811 of its 989 TFLOPS. A job's TFU is the average over all its GPUs and over the run time.
+
+**TFU vs HFU - Pros and Cons**
+
+TFU has three pros against HFU computation:
+
+1. It needs no FLOP count. HFU divides a hand-derived FLOP count by the step time, and such counts are often wrong.
+2. It is correct whatever the mix of precisions. When a job mixes precisions, dividing its FLOP rate by the peak of a single precision distorts HFU, as it does MFU, as explained in [MFU is a very rough approximation](#mfu-is-a-very-rough-approximation). FP8, FP16, BF16 and TF32 all run on the same Tensor Cores at the same Tensor Core clock, so TFU needs no per-precision peak.
+3. It catches errors in HFU's FLOP count. With a correct count that includes every recomputation, HFU and TFU agree within a point or two, as in the training runs below, so a larger gap means an error in one of them. The paper found errors in a training framework's count with TFU: its MFU was above TFU, which can't happen, since MFU can't exceed HFU.
+
+TFU has three cons against HFU computation:
+
+1. It needs the Tensor Core clock as its reference clock, which no API reports and NVIDIA publishes for only some GPUs. The maximum SM clock that the NVIDIA Management Library (NVML) reports is 6-8% higher on H100, H200 and B200, and 3% on GB200 and GB300, so a TFU computed with it reads nearly that much low, as the NVIDIA post's does on B200, GB200 and GB300, for which NVIDIA publishes no Tensor Core clock. A framework that keeps a table of peak TFLOPS for MFU can derive the Tensor Core clock from the peak, the SM count and the FLOPs per clock per SM, as in [How to calculate theoretical TFLOPS](../../compute/accelerator/README.md#how-to-calculate-theoretical-tflops).
+2. It gives a FLOP rate only when the job runs a single precision, by multiplying TFU by that precision's dense peak: on an H100 a TFU of 0.5 is 495 TFLOPS in BF16 and 990 in FP8. When a job mixes precisions, the FLOP rate needs the share of Tensor Core time spent in each, while HFU's comes straight from its FLOP count and the step time.
+3. It is harder to collect. The only thing MFU and HFU measure is the step time, which the training loop measures itself and which is already in step across the ranks. TFU's counters come from outside the training loop: from a separate program such as NVIDIA's Data Center GPU Manager (DCGM) or `nvidia-smi`, or from a thread that samples them, and the framework then has to get those readings, line them up with its steps and combine them across the ranks.
+
+#### Measuring TFU
+
+This section measures TFU on NVIDIA GPUs with NVIDIA's tools. [TFU on other vendors' GPUs](#tfu-on-other-vendors-gpus), at its end, suggests how to do the same on other GPUs.
+
+To measure TFU on a node ideally use Nsight Systems, as shown below; DCGM and `nvidia-smi` are fine for watching a cluster, but on a GPU at its power limit the TFU computed from their readings comes out too high, for the reasons below.
+
+First, here are the 2 ways to gather the Tensor core activity and SM clock counters for monitoring:
+
+1. DCGM collects both counters, and its `dcgmi` tool reports them:
+
+   ```bash
+   dcgmi dmon -e 1004,100 -d 1000
+   ```
+
+   `-e` picks the fields to report: 1004 is the Tensor Core activity as a fraction, and 100 is the SM clock in MHz. `-d` is how often `dcgmi` samples them, in milliseconds, here once a second.
+
+2. Alternatively, `nvidia-smi` reports them on Hopper and newer GPUs, reading the Tensor Core activity from their GPU Performance Monitoring (GPM) counters:
+
+   ```bash
+   nvidia-smi dmon -s c --gpm-metrics 5 -d 1
+   ```
+
+   `-s c` reports the clocks, of which `pclk` is the SM clock in MHz. `--gpm-metrics 5` reports GPM's Tensor Activity as `mmaact`, in whole percent. `-d` is how often `nvidia-smi` samples them, in seconds, here once a second.
+
+On an H200 running a matrix multiplication the two tools read nearly the same activity, 0.937 from `dcgmi` and 93% from `nvidia-smi`, but during training `nvidia-smi` read up to 3 points lower, so compare runs measured with the same tool.
+
+The two counters are measured differently. The Tensor Core activity is a hardware average over the time since the previous sample. The SM clock that DCGM and `nvidia-smi` report is the clock's value at the moment of the read, not a count of the cycles that went by. TFU needs the number of cycles that went by in the same time as the activity, and this causes two problems:
+
+1. **A sparse sample multiplies a long average by a momentary clock.** In a training step an H200's clock swings between 1200-1500MHz during Tensor Core work, held down by the power limit, and 1980MHz during the rest of the step, which is about a quarter of it in the 32Ki training run in [TFU vs HFU in training](#tfu-vs-hfu-in-training), so one clock read describes only one of the two. Sampling that 5-minute run every 30 seconds gave a TFU of 52.3% to 55.5%, depending on where the windows started, against 53.2% from one-second samples. Over [the paper](https://arxiv.org/abs/2605.20799)'s 50-minute matrix multiplication runs on GB200, whose clock is steady, 30-second samples came within 0.22 points. In training they also read high: averaged over every starting point, 0.8 points above one-second samples at 32Ki and 0.7 at 64Ki, an offset that a longer run doesn't average away. So a cluster monitor can sample every 30 seconds if it accepts that offset, while a run of a few minutes needs one-second samples.
+
+2. **The reported clock is higher than the clock the GPU actually runs at when the GPU sets its own clock at the power limit.** Sampling more often doesn't fix this one. NVIDIA Nsight Systems instead counts the cycles that elapse in each sample and divides them by the sample's duration, which this section calls the *counted clock*: its GPC Clock Frequency metric is `gpc__cycles_elapsed.avg.per_second`, the cycles of each Graphics Processing Cluster (GPC) counted over the sample, averaged over the clusters and divided by the sample's duration. In the table, "timed" is the FLOPs of the work divided by its run time, as a share of the 989 TFLOPS peak:
+
+| Workload                                    | Timed | Activity |     Clock | TFU   |
+| :------------------------------------------ | ----: | -------: | --------: | ----: |
+| bf16 matmul 8192x8192, run 1, Nsight        | 65.7% |    0.939 |   1303MHz | 66.9% |
+| bf16 matmul 8192x8192, run 2, DCGM          | 66.5% |    0.938 |   1454MHz | 74.5% |
+| FlashAttention-3 32Ki fwd and bwd, Nsight   | 62.5% |    0.773 |   1490MHz | 62.8% |
+| FlashAttention-3 32Ki fwd and bwd, DCGM     | 62.5% |    0.771 |   1658MHz | 69.8% |
+
+What the runs in the table show:
+
+- **The clock DCGM reports is wrong:** the two matrix multiplication runs did the same work at the same activity. At 1454MHz against 1303MHz the second would have been 12% faster, but it was 1.2% faster. Nsight Systems counted about 10% fewer cycles than DCGM's clock implied. I don't know why the reported clock reads high, but the counted clock is the one that agrees with the work done.
+- **Same run, two tools:** the FlashAttention-3 run was read by both tools at once, so the activity is the same and only the clock differs.
+- **Counted against reported clock:** with the counted clock TFU is 0.3-1.2 points above the timed share, close to the 1.9 points the paper finds for matrix multiplications on H100, where padding the matrices to whole tiles adds work. With the reported clock it is 7-8 points high.
+- **Locked clock:** with the clock locked by `nvidia-smi -lgc`, DCGM's clock matched the counted clock and TFU came within 1.1-1.3 points of the timed share, both at 1200MHz, below the power limit, and at 1830MHz, where the power limit still pulled the clock down to about 1340MHz.
+- **Easy to miss:** DCGM's 74.5% looks plausible next to the 76.3% of peak that the H200 sustains in its [best matrix multiplication](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-matmul-flops-comparison-table), while the run achieved 66.5%.
+
+DCGM and `nvidia-smi` report only the clock at the moment of each read, which reads high when the GPU sets its own clock at the power limit, while Nsight Systems reports the counted clock that TFU needs. So to measure TFU on a node, run Nsight Systems on it while the training runs. The command below profiles only a `sleep 300`, a program that does nothing but set the length of the measurement, while it samples the GPU metrics of every GPU of the node, 10,000 times a second by default, so the training program isn't started under `nsys` or changed:
+
+```bash
+nsys profile -t none --gpu-metrics-devices=all \
+    -o tfu-$(hostname) sleep 300
+nsys export --type sqlite -o tfu-$(hostname).sqlite \
+    tfu-$(hostname).nsys-rep
+```
+
+Sampling GPU metrics needs admin rights, or a driver loaded with `NVreg_RestrictProfilingToAdminUsers=0`. NVIDIA's [Nsight Systems User Guide](https://docs.nvidia.com/nsight-systems/UserGuide/index.html) says it can't share the counters with DCGM. On the H200 used here `dcgmi dmon` and the capture did run together, but if either fails to start, run `dcgmi profile --pause` before the capture and `dcgmi profile --resume` after it; meanwhile DCGM's profiling fields read blank on the whole node.
+
+Start the capture after the training's warmup steps and make sure the training is still running when the capture ends, so that the samples cover only training steps. For a multi-node job, run it on every node at once, e.g. with `pdsh`, and copy the `.sqlite` files to one place. Every GPU has to be in the average, because the ranks don't all do the same work: with expert parallelism the GPUs hosting busier experts do more matrix multiplications. Then run the script below on the files, e.g. `python tfu.py tfu-*.sqlite`. It pairs each sample's activity with its clock by timestamp and GPU (`typeId`), and averages their product over every sample of every GPU. The export stores the clock in Hz despite the MHz in its name, and 1830 is the H100 SXM and H200 SXM reference clock:
+
+```python
+import sqlite3, sys
+
+total = count = 0
+for path in sys.argv[1:]:
+    db = sqlite3.connect(path)
+    ids = dict(db.execute(
+        "select metricName, metricId from TARGET_INFO_GPU_METRICS"))
+    clk = ids["GPC Clock Frequency [MHz]"]
+    act = ids["Tensor Active [Throughput %]"]
+    s, n = db.execute(f"""
+        select sum(a / 100.0 * min(c / 1e6 / 1830, 1)),
+               count(*) from (
+          select max(case when metricId = {act} then value end) as a,
+                 max(case when metricId = {clk} then value end) as c
+          from GPU_METRICS where metricId in ({act}, {clk})
+          group by timestamp, typeId)
+        where a is not null and c is not null""").fetchone()
+    total += s or 0
+    count += n
+print(f"TFU {total / count:.1%}")
+```
+
+Nsight Systems can't watch a cluster, though: each run is a profiling session of fixed length whose report has to be exported and processed. Continuous monitoring gets its counters from DCGM, despite the clock error above. NVIDIA's DCGM Exporter, which on Kubernetes comes with the GPU Operator, publishes both counters to Prometheus, and DCGM's [workload labels](https://docs.nvidia.com/datacenter/dcgm/latest/installation/install-dcgm-exporter.html#add-workload-labels) tag each GPU's metrics with the pod or Slurm job using it, the Slurm job in the `hpc_job` label. A job's TFU is then a Prometheus query that averages over all its GPUs, on every node, and over its run time. This query, adapted from [NVIDIA's post](https://developer.nvidia.com/blog/measure-gpu-compute-efficiency-at-scale-with-nvidia-tensor-flop-utilization/), gives the TFU of Slurm job 123456, which ran for 24 hours on H100s, when run as the job ends, since `[24h:30s]` covers the 24 hours before the query runs:
+
+```promql
+avg_over_time(
+  avg(
+    DCGM_FI_PROF_TENSOR_UTIL_RATIO{hpc_job="123456"}
+    * on (UUID)
+    clamp_max(DCGM_FI_DEV_SM_CLOCK_HERTZ{hpc_job="123456"} / 1.83e9, 1)
+  )[24h:30s]
+)
+```
+
+The query needs DCGM Exporter 4.9.0 or later, which publishes field 1004 as `DCGM_FI_PROF_TENSOR_UTIL_RATIO` and the SM clock in Hz as `DCGM_FI_DEV_SM_CLOCK_HERTZ`, hence the reference clock of `1.83e9` Hz. Set the exporter's collection interval and Prometheus' scrape interval to 30 seconds or less, as the post advises. On GPUs that reach their power limit with the default clock settings this TFU reads high, for the second reason above: 7 to 8 points for the matrix multiplication and FlashAttention-3 in the table, and 5.0 and 5.5 points on GPU 0 of the training runs below. Since the error varies with the workload, a difference of a few points between two jobs is within it, so when the absolute value matters, measure a node with Nsight Systems.
+
+##### TFU on other vendors' GPUs
+
+AMD Instinct GPUs have both counters, but I haven't measured TFU on them. AMD's [Device Metrics Exporter](https://instinct.docs.amd.com/projects/device-metrics-exporter/en/latest/configuration/metricslist.html), the counterpart of DCGM Exporter, publishes the activity of the matrix cores, AMD's MFMA units, to Prometheus as `GPU_PROF_TENSOR_ACTIVE_PERCENT` on MI200 and MI300 GPUs, once its profiler metrics are turned on, which they aren't by default. It also publishes `GPU_PROF_GRBM_COUNT`, the number of free-running GPU cycles, which might serve as a counted clock. The reference clock is the clock at which AMD publishes the peak, the same in both clock columns of the [clock table](../../compute/accelerator/README.md#clock-speed), e.g. 2100MHz on MI300X. Before trusting the result, check it against a timed matrix multiplication as in the table above, for three reasons:
+
+- **Busy time, not elapsed time:** the activity is a share of the GPU's active cycles, `GRBM_GUI_ACTIVE`, so a job that leaves the GPU idle reads high unless the activity is multiplied by the share of time the GPU was busy.
+- **A recent fix:** an 8192x8192 FP16 matrix multiplication on an MI300X read 11% activity against 46% of peak from its timing, and AMD changed the formula after that report ([ROCm/rocprofiler#147](https://github.com/ROCm/rocprofiler/issues/147)).
+- **One profiler at a time:** like DCGM's, these metrics can't be collected while another profiler uses the counters.
+
+#### TFU vs HFU in training
+
+TFU counts every cycle the Tensor Cores are busy, recomputation included, so it should match an HFU whose FLOP count includes every recomputation. To check how closely, I trained Llama-3.1-8B with [benchmark.py](../../insights/when-to-upgrade-gpus/benchmark.py), changed only to log each step's start and end time and FLOP counts and to start the Nsight Systems capture after warmup:
+
+- **Hardware and software:** one 8x H200 node, PyTorch 2.14.0.
+- **Parallelism:** DeepSpeed ZeRO-3, with the optimizer offloaded to CPU memory.
+- **Memory and speed:** full activation checkpointing, bf16 mixed precision, FlashAttention-3 and the [Liger](https://github.com/linkedin/Liger-Kernel) kernels.
+- **Batch:** one sequence per GPU per step, so the tokens per GPU are its sequence length.
+- **Timing:** after two warmup steps, the 32Ki run timed 50 steps over 337 seconds and the 64Ki run 21 steps over 344 seconds. The step times include the optimizer step on the CPU.
+
+MFU uses the benchmark's FLOP estimate. HFU adds every recomputation: the decoder layers' forward, which activation checkpointing runs a second time, and the attention scores, which FlashAttention's backward recomputes once more. MFU and HFU are each a share of the 989 TFLOPS peak. TFU is averaged over the samples taken during the timed steps, from Nsight Systems on GPU 0, and from DCGM on GPU 0 and on all 8 GPUs:
+
+| Tokens per GPU | MFU   | HFU   | TFU Nsight, GPU 0 | TFU DCGM, GPU 0 | TFU DCGM, 8 GPUs |
+| :------------- | ----: | ----: | ----------------: | --------------: | ---------------: |
+| 32Ki           | 34.7% | 47.9% |             48.4% |           53.4% |            53.2% |
+| 64Ki           | 39.0% | 55.0% |             55.4% |           60.9% |            60.9% |
+
+From the table, and from a trace of the 32Ki run:
+
+- **TFU against HFU:** TFU from Nsight Systems is 0.5 points above HFU at 32Ki and 0.4 at 64Ki tokens per GPU, within the 0.3-1.2 point excess of the runs in the earlier table.
+- **MFU against TFU:** MFU, which counts no recomputation, is 13.7 and 16.4 points below TFU, since TFU counts the recomputed work too.
+- **The recomputation grows with the sequence length:** attention, whose cost grows with the square of the sequence length, is 36% of the benchmark's FLOP estimate at 32Ki and 53% at 64Ki, so there is more to recompute.
+- **Split by kernel:** a separate capture of three steps at 32Ki, with kernel tracing on (`-t cuda`), splits the same counters by the kernel running at each sample. The samples during the GEMM kernels, the matrix multiplications of the linear layers, account for 284 TFLOPS of the trace's average rate, against 283 from HFU's FLOP count. The samples during the other kernels, mostly FlashAttention's, account for 188, against 186.
+- **DCGM:** in training DCGM read slightly less activity than Nsight Systems, 0.645 against 0.663 at 32Ki, but its clock read 7% high, 1565MHz against 1459MHz, so its TFU still came out 5 points high. Neither TFU is the activity times the average clock: TFU is averaged sample by sample, and the clock is lowest when the Tensor Cores are busiest, so Nsight's 0.663 and 1459MHz give 48.4%, not the 52.9% of their product.
+- **One GPU for the node:** DCGM's TFU on GPU 0 and on all 8 GPUs differs by at most 0.2 points, as every rank of this dense model does the same work, so Nsight Systems on GPU 0 stands for the node.
+
+These results cover only the timed steps of two benchmark runs. The [NVIDIA post](https://developer.nvidia.com/blog/measure-gpu-compute-efficiency-at-scale-with-nvidia-tensor-flop-utilization/) estimates 17.2% TFU for LLM training across a fleet, over a much broader mix of jobs, so it isn't a baseline for a single tuned run.
+
+So TFU measured with a counted clock is an HFU that needs no manual FLOP count:
+
+- **Use TFU to triage:** compare similar jobs and flag the ones with low Tensor Core utilization, without knowing what model they run, then profile those to find out why.
+- **Report MFU:** keep MFU for the number you report, since it doesn't credit recomputation.
+- **HFU above TFU:** check the FLOP formula and the peak it divides by first, then whether TFU's reference clock is NVML's maximum SM clock, which makes TFU read 3-8% low. [The paper](https://arxiv.org/abs/2605.20799) traced two such cases to errors in a training framework's FLOP formula, one of which reported an MFU of 24.5% against a TFU of 15.6%, which can't be right, since MFU can't exceed HFU and HFU should match TFU.
+- **HFU well below TFU:** check whether its FLOP count misses any recomputation, and whether the TFU came from DCGM, whose clock reads high on GPUs at their power limit.
 
 
 ## How To Improve Speed and Save Memory

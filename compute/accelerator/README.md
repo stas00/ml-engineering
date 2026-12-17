@@ -202,7 +202,7 @@ Both calculated numbers match the published specs - 989 for H100 SXM and 312 for
 
 Note that this peak is an aggregate over the whole accelerator - `528` Tensor Cores is `4 x 132` SMs - so it is not what a single matmul achieves unless that matmul is large enough to occupy every SM. For why a part with more SMs does not automatically deliver more TFLOPS, see [Do more SMs give more TFLOPS?](../../training/performance/README.md#do-more-sms-give-more-tflops).
 
-The H100 SXM clock above is 1830MHz, which is now NVIDIA's official figure. Earlier 1980MHz was the widely published number, and it doesn't work out: `1980*10**6 * 512 * 2 * 528 / 10**12 = 1070.530` TFLOPS, some 80 points above the spec. Before 1830MHz became official you could already recover it by inverting the same formula against the spec TFLOPS: `989 / (512 * 2 * 528 / 10**12) / 10**6 = 1829.20`. Which is a useful trick in general - if a vendor publishes the TFLOPS but not the clock, or publishes a clock that doesn't reproduce their own TFLOPS, the formula tells you which number they actually used.
+The H100 SXM clock above is 1830MHz, the Tensor Core clock that Table 3 of NVIDIA's [H100 white paper](https://resources.nvidia.com/en-us-hopper-architecture/nvidia-h100-tensor-c) gives for FP8, FP16, BF16 and TF32. The often quoted 1980MHz is the same table's clock for FP64 Tensor Core ops and for FP32 and FP64 work outside the Tensor Cores, and it doesn't work out: `1980*10**6 * 512 * 2 * 528 / 10**12 = 1070.530` TFLOPS, some 80 points above the spec. You could also recover 1830MHz from the spec TFLOPS by solving the [FMA-based formula](#how-to-calculate-theoretical-tflops) for the clock, dividing the FLOPS by all the other terms: `compute_unit_clock_speed = Theoretical FLOPS / (FMAs_per_clock_cycle_per_compute_unit * 2 * num_compute_units)`. With H100's 989TFLOPS, 512 FMAs per Tensor Core per clock cycle and 528 Tensor Cores, that is `989*10**12 / (512 * 2 * 528) / 10**6 = 1829.20` MHz, where `10**12` turns TFLOPS into FLOPS and `/ 10**6` turns Hz into MHz. Which is a useful trick in general - if a vendor publishes the TFLOPS but not the clock, or publishes a clock that doesn't reproduce their own TFLOPS, the formula tells you which number they actually used. The B200, GB200 and GB300 Tensor Core clocks in the [clock table](#clock-speed) were found this way.
 
 **For AMD @ BF16**:
 
@@ -446,7 +446,7 @@ General notes:
 - MI325X was measured on 2026-10-05 with the unchanged version 4 finder at [`30ddd970`](https://github.com/stas00/ml-engineering/commit/30ddd97054eb01035c0a5079a58f011df603b525), with siblings idle. These are best-MAMF single-run pairs, not repeat medians or full-node results. FP8 input and output use the listed vendor format. See the [measurement details](https://github.com/stas00/ml-engineering/pull/140) for repeat ranges and higher MSMF results from separate runs.
 - AMD MI250X has 2 GCDs - so the theoretical TFLOPS needs to be halved, as a single matmul uses only 1 of them and 383TFLOPS is reported for 2 GCDs.
 
-**Why MSMF is well below Theory (and why that is not a broken GPU):** the advertised peak assumes the chip's *boost* clock (e.g. B200 ~1965 MHz → 2250 bf16 TFLOPS). A dense matmul that actually fills the SMs draws the full TDP (B200 1000 W / B300 1100 W / H200 700 W — those are the *spec* limits, not a sub-spec "cap"), so the SM clock settles well below boost. Rough ceiling: `Theory × sustained_clk / boost_clk` ≈ `2250 × 1410/1965 ≈ 1615` on B200 — in the ballpark of the measured 1439 MSMF (the rest is real-kernel overhead). A sparse layout can hold a *higher* saturated clock while still pinned at TDP (H200 MSMF at ~1900 MHz, B300 MSMF at 1455 MHz); that number is still sustainable.
+**Why MSMF is well below Theory (and why that is not a broken GPU):** the advertised peak assumes the Tensor Cores run at their *Tensor Core clock* the whole time (B200 1856 MHz → 2250 bf16 TFLOPS, see the [clock table](#clock-speed)). A dense matmul that actually fills the SMs draws the full TDP (B200 1000 W / B300 1100 W / H200 700 W — those are the *spec* limits, not a sub-spec "cap"), so the SM clock settles well below that. Rough ceiling: `Theory × sustained_clk / tensor_core_clk` ≈ `2250 × 1410/1856 ≈ 1709` on B200 — in the ballpark of the measured 1439 MSMF (the rest is real-kernel overhead). A sparse layout can hold a *higher* saturated clock while still pinned at TDP (H200 MSMF at ~1900 MHz, B300 MSMF at 1455 MHz); that number is still sustainable.
 
 **Why MAMF sits above MSMF:** MAMF is a short unsaturated burst. The two headlines often land on *different* shapes — a fat GEMM can be the better boost burst, a skinnier one the better sustained rate (or the reverse). Concretely (B300): `10752×14336×3072` bursts at **2032 MHz / 286 W → 1892 TFLOPS** (MAMF) but holds only 1487 TFLOPS once saturated; `8192×18432×1024` bursts lower at 1809 yet holds **1455 MHz / 1066 W → 1519 TFLOPS** (MSMF). `mamf-finder.py` times queued bursts after an idle and reports the median of the 5 fastest iterations whose sampled clock reached boost, so a throttled/base-clock reading can't masquerade as MAMF. After both headlines it prints each winning shape in both regimes. AMD MI300X has no such burst: it reaches its 750 W cap within the first ~4 ms kernel, so its MAMF is only 1-3% above MSMF and is a noisy reading of the same throttled state - use MSMF.
 
@@ -729,39 +729,41 @@ Clock frequency is useful for [calculating theoretical TFLOPS](#how-to-calculate
 
 The same accelerator family may also have different clock rates across SKUs and system configurations, so always check the clock of your specific accelerator.
 
-The table is sorted by compute clock, highest first. Products whose vendors do not disclose a compute clock follow alphabetically. `not disclosed` means that the linked product specification did not publish a compute clock when checked on 2026-07-28.
+The table is sorted by compute clock, highest first. Products whose vendors do not disclose a compute clock follow alphabetically. `not disclosed` means that the linked product specification did not publish a compute clock when checked on 2026-07-28, and in the Tensor Core Clock column that the clock was neither published nor derivable from published specifications when checked on 2026-12-17.
+
+The Tensor Core Clock column is the clock at which the matrix units - NVIDIA's Tensor Cores, AMD's Matrix Cores and Intel's MMEs - reach the published dense peak; FP8, FP16, BF16 and TF32 all give the same clock. It is the clock to use for [calculating theoretical TFLOPS](#how-to-calculate-theoretical-tflops) and the reference clock of [TFU](../../training/performance/README.md#tfu). `nvidia-smi` and NVML report the compute clock, not this one. Where the vendor doesn't publish the Tensor Core clock, it is worked back from the published peak through the TFLOPS calculation, as the row's note explains.
 
 **Generally available:**
 
-| Accelerator      | Compute Clock (MHz) | Notes                                        |
-| :--------------- | ------------------: | :------------------------------------------- |
-| AMD MI355X       |                2400 | 1; Peak Engine Clock                         |
-| AMD MI350X       |                2200 | 14; Peak Engine Clock                        |
-| AMD MI300X       |                2100 | 3; Peak Engine Clock                         |
-| AMD MI325X       |                2100 | 4; Peak Engine Clock                         |
-| NVIDIA GB200 SXM |                2062 | 5; device-reported maximum SM clock          |
-| NVIDIA B200 SXM  |                1965 | 5; device-reported maximum SM clock          |
-| NVIDIA H200 SXM  |                1830 | 12                                           |
-| NVIDIA H100 SXM  |                1830 | 12                                           |
-| Intel Gaudi2     |                1650 | 6,10,11; device-reported MME clock; TPC=1800 |
-| Intel Gaudi3     |                1600 | 6,10,11; device-reported MME clock; TPC=1600 |
-| NVIDIA A100 SXM  |                1410 | 7; GPU Boost Clock                           |
-| NVIDIA A100 PCIe |                1410 | 7; GPU Boost Clock                           |
-| NVIDIA B300 SXM  |       not disclosed | 8                                            |
-| NVIDIA GB300 SXM |       not disclosed | 8                                            |
-| NVIDIA H200 NVL  |       not disclosed | 13                                           |
+| Accelerator      | Compute Clock (MHz) | Tensor Core Clock (MHz) | Notes                                           |
+| :--------------- | ------------------: | ----------------------: | :---------------------------------------------- |
+| AMD MI355X       |                2400 |                    2400 | 1; Peak Engine Clock                            |
+| AMD MI350X       |                2200 |                    2200 | 14; Peak Engine Clock                           |
+| AMD MI300X       |                2100 |                    2100 | 3; Peak Engine Clock                            |
+| AMD MI325X       |                2100 |                    2100 | 4; Peak Engine Clock                            |
+| NVIDIA GB300 SXM |                2070 |                    2008 | 8,15,17; NVIDIA's TFU reference clock           |
+| NVIDIA GB200 SXM |                2062 |                    2008 | 5,15; device-reported maximum SM clock          |
+| NVIDIA H200 SXM  |                1980 |                    1830 | 5,12; device-reported maximum SM clock          |
+| NVIDIA H100 SXM  |                1980 |                    1830 | 12; GPU Boost Clock                             |
+| NVIDIA B200 SXM  |                1965 |                    1856 | 5,15; device-reported maximum SM clock          |
+| Intel Gaudi2     |                1650 |                    1650 | 6,10,11; device-reported MME clock; TPC=1800    |
+| Intel Gaudi3     |                1600 |                    1750 | 6,10,11,16; device-reported MME clock; TPC=1600 |
+| NVIDIA A100 SXM  |                1410 |                    1410 | 7; GPU Boost Clock                              |
+| NVIDIA A100 PCIe |                1410 |                    1410 | 7; GPU Boost Clock                              |
+| NVIDIA B300 SXM  |       not disclosed |           not disclosed | 8                                               |
+| NVIDIA H200 NVL  |       not disclosed |           not disclosed | 13                                              |
 
 **Announced, availability not confirmed:**
 
-| Accelerator      | Compute Clock (MHz) | Notes                                        |
-| :--------------- | ------------------: | :------------------------------------------- |
-| AMD MI455X       |                2400 | 2; Peak Engine Clock                         |
-| NVIDIA Rubin GPU |       not disclosed | 9                                            |
+| Accelerator      | Compute Clock (MHz) | Tensor Core Clock (MHz) | Notes                                           |
+| :--------------- | ------------------: | ----------------------: | :---------------------------------------------- |
+| AMD MI455X       |                2400 |                    2400 | 2; Peak Engine Clock                            |
+| NVIDIA Rubin GPU |       not disclosed |           not disclosed | 9                                               |
 
 Notes:
 
 1. [AMD Instinct MI355X specifications](https://www.amd.com/en/products/accelerators/instinct/mi350/mi355x.html)
-2. [AMD Instinct MI455X specifications](https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html)
+2. [AMD Instinct MI455X specifications](https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html). AMD publishes no Matrix Core count for MI455X, so its Peak Engine Clock can't be checked against its 5PFLOPS BF16 spec through [the TFLOPS calculation](#how-to-calculate-theoretical-tflops).
 3. [AMD Instinct MI300X specifications](https://www.amd.com/en/products/accelerators/instinct/mi300/mi300x.html)
 4. [AMD Instinct MI325X specifications](https://www.amd.com/en/products/accelerators/instinct/mi300/mi325x.html)
 5. [NVIDIA System Management Interface documentation](https://docs.nvidia.com/deploy/nvidia-smi/)
@@ -771,9 +773,12 @@ Notes:
 9. [NVIDIA Vera Rubin NVL72 specifications](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/)
 10. [Intel Gaudi architecture documentation](https://docs.habana.ai/en/latest/Gaudi_Overview/Gaudi_Architecture.html)
 11. Intel Gaudi exposes separate clocks for its Matrix Multiplication Engine (MME) and Tensor Processing Core (TPC).
-12. 1830MHz is NVIDIA's official compute clock for H200 and H100, superseding the 1980MHz that was widely published earlier. It is also self-consistent: it reproduces the 989TFLOPS bf16 spec exactly through the [TFLOPS calculation](#how-to-calculate-theoretical-tflops), where 1980MHz would give 1070.
+12. 1830MHz is the H100 SXM "GPU Boost Clock for FP8, FP16, BF16, TF32 Tensor Core Ops" in Table 3 of NVIDIA's [H100 Tensor Core GPU Architecture white paper](https://resources.nvidia.com/en-us-hopper-architecture/nvidia-h100-tensor-c). The 1980MHz that is often quoted is the same table's boost clock for FP64 Tensor Core ops and for FP32 and FP64 work outside the Tensor Cores. 1830MHz reproduces the 989TFLOPS bf16 spec exactly through the [TFLOPS calculation](#how-to-calculate-theoretical-tflops), where 1980MHz would give 1070. NVIDIA publishes no clock for H200 SXM, but it has the same 989TFLOPS bf16 spec and the same 132 SMs, so the calculation gives the same 1830MHz.
 13. [NVIDIA H200 specifications](https://www.nvidia.com/en-us/data-center/h200/) publish no clock for H200 NVL. Its 835TFLOPS bf16 spec works back to about 1545MHz through the [TFLOPS calculation](#how-to-calculate-theoretical-tflops), if it has the same 132 SMs as H200 SXM, which NVIDIA doesn't publish for the NVL either.
 14. [AMD Instinct MI350X specifications](https://www.amd.com/en/products/accelerators/instinct/mi350/mi350x.html)
+15. NVIDIA publishes no Tensor Core clock for Blackwell, so these are worked back from the published dense BF16 specs at 8192 BF16 FLOPs per clock per SM, twice Hopper's 4096, the rate the [FlashAttention-4 paper](https://proceedings.mlsys.org/paper_files/paper/2026/file/ae8b0b5838ba510daff1198474e7b984-Paper-Conference.pdf) gives. B200 has 148 SMs, and its 2250TFLOPS (the [HGX page](https://www.nvidia.com/en-us/data-center/hgx/) gives 36PFLOPS sparse for 8 GPUs) works back to 1856MHz; at its 1965MHz maximum SM clock the spec would need 7737 FLOPs per clock per SM, an unlikely rate next to A100's 2048 and H100's 4096. GB200's 2500TFLOPS (the [GB200 NVL72 specifications](https://www.nvidia.com/en-us/data-center/gb200-nvl72/) give 360PFLOPS sparse for 72 GPUs) works back to 2008MHz with 152 SMs. NVIDIA doesn't publish GB200's SM count; 152 is not official but what GB200 users report, e.g. [OpenXLA's GB200 device spec](https://github.com/openxla/xla/blob/3f96d2c8/xla/backends/gpu/target_config/specs/gb200.txtpb), an [NVIDIA Developer Forums post](https://forums.developer.nvidia.com/t/gb200-directmanagedmemaccessfromhost-set-to-0/379280) and [NVIDIA/cudnn-frontend PR 314](https://github.com/NVIDIA/cudnn-frontend/pull/314). GB300 has the same 2500TFLOPS (the [GB300 NVL72 specifications](https://www.nvidia.com/en-us/data-center/gb300-nvl72/) give 360PFLOPS sparse for 72 GPUs) and, as users report, the same 152 SMs, e.g. [flashinfer PR 6108](https://github.com/flashinfer-ai/flashinfer/pull/6108) and [Latrix Labs' flash-hadamard benchmarks](https://docs.latrixlabs.com/flash-hadamard/performance/blackwell-benchmarks), so it works back to the same 2008MHz.
+16. Gaudi 3's 1835TFLOPS BF16 spec needs an MME clock of 1750MHz through [the TFLOPS calculation](#how-to-calculate-theoretical-tflops), while the device reports 1600MHz.
+17. Table 2 of NVIDIA's [Measure GPU Compute Efficiency at Scale with NVIDIA Tensor Flop Utilization](https://developer.nvidia.com/blog/measure-gpu-compute-efficiency-at-scale-with-nvidia-tensor-flop-utilization/) lists 2070MHz as the reference clock it uses for GB300. For B200 and GB200 the same table lists their device-reported maximum SM clocks, 1965MHz and 2062MHz, so 2070MHz is likely GB300's, though the post doesn't say so.
 
 
 Here is how to get the actual clock speed (in particular when your accelerator is under load):
