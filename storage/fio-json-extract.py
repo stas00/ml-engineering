@@ -20,8 +20,15 @@ with open(sys.argv[1], 'r') as f:
 
 # expects a single job output
 job = d['jobs'][0]
-rw_type = job['jobname'] # read | write
-section = job[rw_type]
+for rw_type in ("read", "write"):
+    if rw_type in job and "lat_ns" in job[rw_type]:
+        section = job[rw_type]
+        break
+else:
+    raise KeyError(
+        f"no read/write stats in job {job.get('jobname')!r}; "
+        "expected keys 'read' or 'write' on the job object"
+    )
 numjobs = int(d['global options']['numjobs'])
 
 headers = ["lat msec", "bw MiBps", "  IOPS  ", "jobs"]
