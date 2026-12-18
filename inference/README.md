@@ -103,6 +103,8 @@ A batch size of 1 of 1Ki tokens will need `0.131*1024 = ~134MB`.
 
 A batch size of 128 of 1Ki tokens each will need `0.131*1024*128 / 10**3 = ~17.2GB`.
 
+The context length also affects the total VRAM needed for a single sequence. With Q4_K_M weights, [Llama 3.1 8B](https://nocthost.com/tools/llm-memory-calculator/llama-3-1-8b) is estimated to use about 6.4 GB at 4K context and about 23 GB at 128K, including the KV cache and runtime overhead.
+
 The KV cache for Meta-Llama-3.1-8B would have taken 4x more memory per token if it were to use MHA, 8x less memory if it were to use MQA. It's easy to see why from the MHA/GQA/MQA/MLA diagram further below.
 
 In this case the model has `num_key_value_heads=8` and `num_attention_heads=32`, hence MQA and GQA use 32x and 4x less memory than MHA, correspondingly.
