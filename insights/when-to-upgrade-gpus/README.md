@@ -233,7 +233,7 @@ If you use [FSDP](../../training/model-parallelism/README.md) for scaling — it
 
 Everything above compared two *generations* (Hopper → Blackwell). A within-generation refresh — e.g. B200 → **B300** ("Blackwell Ultra") — is a different, usually smaller, decision. The same two-part decision framework applies — [part 1 (do you need a new dtype?)](#decision-framework-part-1--do-you-need-a-new-dtype) and [part 2 (is it worth it on performance?)](#decision-framework-part-2--is-it-worth-it-on-performance) — but the answers shift in predictable ways.
 
-The first table below compares the two GPUs' `matmul` throughput per dtype (mxfp4 and nvfp4 are the two block-scaled FP4 formats[^unlocks]), in TFLOPS: the theoretical peak and the measured MAMF and MSMF. The second compares their memory and power. MSMF, the [sustainable counterpart of MAMF](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-flops), was measured at each GPU's power limit: 1000W on the B200, and 1100W on the 8-GPU B300 node the measurements come from.
+The first table below compares the two GPUs' `matmul` throughput per dtype (mxfp4 and nvfp4 are the two block-scaled FP4 formats[^unlocks]), in TFLOPS: the theoretical peak and the measured MAMF and MSMF. The second compares their memory and power. MSMF, the [sustainable counterpart of MAMF](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-flops), was measured at each GPU's power limit: 1000W on the B200 and 1100W on the B300, each measured in an 8-GPU node.
 
 | dtype | B200<br>Theoretical | B300<br>Theoretical | B300/<br>B200 | B200<br>MAMF | B300<br>MAMF | B300/<br>B200 | B200<br>MSMF | B300<br>MSMF | B300/<br>B200 |
 | :---- | ------------------: | ------------------: | ------------: | -----------: | -----------: | ------------: | -----------: | -----------: | ------------: |
@@ -242,35 +242,34 @@ The first table below compares the two GPUs' `matmul` throughput per dtype (mxfp
 | mxfp4 |                9000 |               13500 |          1.5× |         6183 |         6710 |        ~1.09× |         5222 |         5731 |        ~1.10× |
 | nvfp4 |                9000 |               13500 |          1.5× |         6746 |         9083 |        ~1.35× |         5627 |         7428 |        ~1.32× |
 
-The B300's nvfp4 figures were measured with torch 2.14.1+cu132, whose cuBLAS reaches B300's faster `sm_103a` FP4 path; all the others with torch 2.14.0+cu130.
+The B300's nvfp4 figures were measured with torch 2.14.1+cu132, whose cuBLAS reaches B300's faster `sm_103a` FP4 path; all the other measured figures with torch 2.14.0+cu130, so the nvfp4 ratios mix software stacks.
 
-| Spec                  |    B200 |    B300 | B300/B200 |
-| --------------------- | ------: | ------: | --------: |
-| HBM capacity (usable) | ~180GiB | ~270GiB |  **1.5×** |
-| HBM bandwidth         | 8.0TBps | 8.0TBps |      1.0× |
-| Power limit           |   1000W |   1100W |      1.1× |
+| Spec                  |    B200 |    B300 | B300/<br>B200 |
+| --------------------- | ------: | ------: | ------------: |
+| HBM capacity (usable) | ~180GiB | ~270GiB |      **1.5×** |
+| HBM bandwidth         | 8.0TBps | 8.0TBps |          1.0× |
+| Power limit           |   1000W |   1100W |          1.1× |
 
 What this means for the should-you-upgrade framework:
 
-**[Do you need a new dtype?](#decision-framework-part-1--do-you-need-a-new-dtype) Rarely.**
+**[Do you need a new dtype?](#decision-framework-part-1--do-you-need-a-new-dtype) No.**
 
 - B300 introduces no dtype B200 lacks.
 - Its native FP64 falls from 37 to about 1.25TFLOPS per GPU (296 and 10TFLOPS for eight, on [NVIDIA's HGX page](https://www.nvidia.com/en-us/data-center/hgx/)), so it is a downgrade for double-precision work: NVIDIA's [HPC-Benchmarks notes](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/hpc-benchmarks) say B300 "has low native FP64 throughput" and that their HPL benchmark supports FP64 emulation on it (the Ozaki-II scheme).
-- The one thing that *can* act like a missing capability is **memory**: ~270 vs ~180GiB (1.5×) is a big jump, so a model/config that can't be made to fit a B200 node even with parallelism may fit a B300 node outright.
 
-**[Is it worth it on performance?](#decision-framework-part-2--is-it-worth-it-on-performance) The only *compute*-spec uplift is fp4 (1.5×).**
+**[Is it worth it on performance?](#decision-framework-part-2--is-it-worth-it-on-performance) Mainly for fp4 and memory: fp4 is the only *compute*-spec uplift (1.5×).**
 
 - The bf16/fp8 peaks are unchanged, though the measured MAMF and MSMF are 13% and 6% higher in bf16 and 12% and 7% in fp8 (MSMF at 1100W against 1000W).
 - Nearly all of the gap is clock: at the bf16 and fp8 MAMF and MSMF shapes of both GPUs, cuBLAS picks the same kernel configuration on both, and on one GPU of each, with its siblings idle, the work per clock cycle matched within 3% while the B300 ran at a higher clock.
-- Counted by Nsight Systems inside the matmul kernel, the B300's clock was 4–6% higher in a sustained matmul, which its extra 100W nearly explains: at two shapes, a B200's sustained clock gained less with each 100W from 800W to 1000W, and continuing that trend to 1100W lands within a few percent of the B300's clock.
-- In a short burst the B300 clocked 6–16% higher, and 13–16% at six of the eight shapes, more than the extra power gives a B200 at the two shapes swept; B300's higher maximum clock (2032 against 1965 MHz) or a better voltage-frequency curve could account for the rest, and these runs can't tell the two apart.
+- Counted by Nsight Systems inside the matmul kernel, the B300's clock was 4–6% higher in a sustained matmul (the MSMF case), which its extra 100W nearly explains: at two shapes, a B200's sustained clock gained less with each 100W from 800W to 1000W, and continuing that trend to 1100W lands within a few percent of the B300's clock.
+- In a short burst (the MAMF case) the B300 clocked 6–16% higher, and 13–16% at six of the eight shapes, more than the extra power gives a B200 at the two shapes swept; B300's higher maximum clock (2032 against 1965 MHz) or a better voltage-frequency curve could account for the rest, and these runs can't tell the two apart.
 - The clock `nvidia-smi` reports hides the sustained gain, because in a sustained matmul on one GPU of each it read about 11% high on the B200 and within 2% on the B300 (see *Why MSMF is well below Theory* under the [MAMF table](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-matmul-flops-comparison-table)).
-- Even in fp4 the measured MSMF gain is 1.32× in nvfp4 (torch 2.14.1+cu132 on the B300, 2.14.0+cu130 on the B200, so this ratio mixes software stacks) and 1.10× in mxfp4, not 1.5×.
-- So B300 mainly pays off for low-precision inference/training and for the extra memory.
+- Even in fp4 the measured MSMF gain is 1.32× in nvfp4 (a ratio that mixes torch versions, see the note under the first table) and 1.10× in mxfp4, not 1.5×.
+- **Memory** is the other uplift: ~270 vs ~180GiB (1.5×) is a big jump, so a model/config that can't be made to fit a B200 node even with parallelism may fit a B300 node outright.
 
 **Software-maturity risk is low for bf16/fp8.**
 
-- Same architecture family (Blackwell; B300 is compute capability 10.3, `sm_103`, against B200's `sm_100`), same FA4/kernel stack — none of the "switching too early" cost from the cross-generation case.
+- B300 is the same architecture family (Blackwell; compute capability 10.3, `sm_103`, against B200's `sm_100`) and uses the same FA4/kernel stack, so it carries none of the [cost of switching too early](#software-support-the-cost-of-switching-too-early) from the cross-generation case.
 - fp4 is the exception: nvfp4 reaches B300's faster `sm_103a` path with cuBLAS 13.4 (torch 2.14.1+cu132) but not with 13.1 (torch 2.14.0+cu130), and torch's mxfp4 kernel doesn't use it yet (notes 19 and 20 under the [MAMF table](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-matmul-flops-comparison-table)).
 
 ## Reproduce this benchmark
