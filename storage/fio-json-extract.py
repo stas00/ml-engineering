@@ -25,7 +25,8 @@ rw_types = [k for k in ("read", "write") if job.get(k, {}).get("io_bytes", 0) > 
 if len(rw_types) != 1:
     raise ValueError(f"expected I/O in exactly one of read/write, got {rw_types or 'none'} in job {job.get('jobname')!r}")
 section = job[rw_types[0]]
-numjobs = int(d['global options']['numjobs'])
+# numjobs is set either for the job or globally, and when it's not set at all fio runs 1 job
+numjobs = int(job.get('job options', {}).get('numjobs') or d.get('global options', {}).get('numjobs') or 1)
 
 headers = ["lat msec", "bw MiBps", "  IOPS  ", "jobs"]
 width = [len(h) for h in headers]
