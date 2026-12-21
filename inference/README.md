@@ -92,25 +92,25 @@ notes:
 - `dtype_bytes` is bytes per dtype: 4 bytes for fp32, 2 bytes for bf16/fp16, etc.
 - `2` stands for keys + values as there are 2 of them.
 - `num_key_value_heads` is the number of heads stored for keys and for values: `num_attention_heads` for MHA, 1 for MQA and the number of groups for GQA.
-- `head_dim` is the number of values per head. Many models use `hidden_size / num_attention_heads`, but some specify a different `head_dim` in their configuration.
+- `head_dim` is the size of each head's key and value vectors. Many models use `hidden_size / num_attention_heads`, but some specify a different `head_dim` in their configuration.
 
 You can get these dimensions from `config.json` inside the model's folder or from an equivalent file if it's different. e.g. [meta-llama/Meta-Llama-3.1-8B](https://huggingface.co/meta-llama/Meta-Llama-3.1-8B/blob/main/config.json).
 
 Examples:
 
-For Meta-Llama-3.1-8B, `head_dim = 4096 / 32 = 128`. In bf16, 1 token needs `2 * 2 * 32 * 8 * 128 = 131072` bytes (about 0.131MB). This model uses GQA so it uses 1/4th of the vanilla MHA.
+For Meta-Llama-3.1-8B, `head_dim = 4096 / 32 = 128`. In bf16, 1 token needs `2 (bf16 bytes) * 2 (keys+values) * 32 (num_hidden_layers) * 8 (num_key_value_heads) * 128 (head_dim) = 131072` bytes (128KiB). This model uses GQA so it uses 1/4th of the vanilla MHA.
 
-A batch size of 1 of 1Ki tokens will need `0.131*1024 = ~134MB`.
+A batch size of 1 of 1Ki tokens will need `128KiB * 1024 = 128MiB`.
 
-A batch size of 128 of 1Ki tokens each will need `0.131*1024*128 / 10**3 = ~17.2GB`.
+A batch size of 128 of 1Ki tokens each will need `128MiB * 128 = 16GiB`.
 
-The context length also affects the total VRAM needed for a single sequence. With Q4_K_M weights, [Llama 3.1 8B](https://nocthost.com/tools/llm-memory-calculator/llama-3-1-8b) is estimated to use about 6.4 GB at 4K context and about 23 GB at 128K, including the KV cache and runtime overhead.
+The context length also affects the total VRAM needed for a single sequence. With Q4_K_M weights, [Llama 3.1 8B](https://nocthost.com/tools/llm-memory-calculator/llama-3-1-8b) is estimated to use about 6.4 GB (6.0GiB) at 4K context and about 23 GB (21.4GiB) at 128K, including the KV cache and runtime overhead.
 
 The KV cache for Meta-Llama-3.1-8B would have taken 4x more memory per token if it were to use MHA, 8x less memory if it were to use MQA. It's easy to see why from the MHA/GQA/MQA/MLA diagram further below.
 
 In this case the model has `num_key_value_heads=8` and `num_attention_heads=32`, hence MQA and GQA use 32x and 4x less memory than MHA, correspondingly.
 
-For comparison, [Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B/blob/main/config.json) uses `head_dim=128`, not `2560 / 32 = 80`. Its bf16 KV cache needs `2 * 2 * 36 * 8 * 128 = 147456` bytes (144KiB) per token. Using 80 instead would budget only 90KiB per token, underestimating the cache by 37.5%.
+For comparison, [Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B/blob/main/config.json) uses `head_dim=128`, not `2560 (hidden_size) / 32 (num_attention_heads) = 80`. Its bf16 KV cache needs `2 (bf16 bytes) * 2 (keys+values) * 36 (num_hidden_layers) * 8 (num_key_value_heads) * 128 (head_dim) = 147456` bytes (144KiB) per token. Using 80 instead would budget only 92160 bytes (90KiB) per token, underestimating the cache by 37.5%.
 
 [DeepSeek v3](https://arxiv.org/abs/2412.19437) introduced Multi-Latent Attention (MLA) which compresses the Key and Value into a latent vector, which further reduces the KV-cache size.  See section 2.1.1 of the paper for the specific details.
 
