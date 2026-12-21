@@ -102,7 +102,30 @@ and you will get the same RNGs setup.
 
 As mentioned earlier, there could be many other RNGs involved in a system - for example, if you want the data to be fed in the same order for a `DataLoader`, you need [to have its seed set as well](https://docs.pytorch.org/docs/stable/notes/randomness.html#dataloader).
 
+FlashAttention-2's backward pass isn't deterministic by default. Its [`deterministic=True`](https://github.com/Dao-AILab/flash-attention/blob/main/flash_attn/flash_attn_interface.py) argument gives a deterministic backward that's slightly slower and uses more memory.
+
 See also [Floating point math discrepancies on different devices](../../debug/pytorch.md#floating-point-math-discrepancies-on-different-devices) in the debugging chapter.
+
+### Deterministic inference
+
+Even when each of its kernels returns the same result for the same inputs, an inference server can return different completions for the same prompt at temperature 0 (always picking the highest-probability token). [Defeating Nondeterminism in LLM Inference](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/) (Horace He and Thinking Machines Lab, Sep 2025) traces why:
+
+- **The kernels aren't batch-invariant:** a request's result can change with the size of its batch and with how the server splits the request into chunks. For a small batch, a kernel may split a sum into more parallel pieces, and adding the same numbers in a different order can change the rounding enough to change which token wins.
+- **Server load changes the batching:** other users' requests decide which batch a request lands in, so repeating the same prompt can give different text.
+
+At temperature 0, Qwen3-235B-A22B-Instruct-2507 gave 80 distinct completions in 1,000 runs of the same prompt, each 1,000 tokens long, first differing at token 103. With batch-invariant kernels, all 1,000 matched.
+
+Batch-invariant kernels give a request the same result whatever its batch and however the server splits it; for a sum, that means a fixed order of additions. In the article's implementation:
+
+- matmul uses one kernel configuration for every batch size;
+- the server writes new keys and values into the [KV cache](../../inference/README.md#kv-caching) before running attention, so the order of additions doesn't depend on what was already cached, and attention splits a sum into chunks of a fixed size, not into a fixed number of chunks.
+
+On one GPU, 1,000 short Qwen3-8B completions took 26 seconds with default vLLM and 42 seconds with the article's batch-invariant version. vLLM and SGLang now have such a mode:
+
+- vLLM: [`VLLM_BATCH_INVARIANT=1`](https://docs.vllm.ai/en/latest/features/batch_invariance/), in beta, on NVIDIA GPUs of compute capability 8.0 and up (A100 and later), AMD Instinct MI200 and later, and Intel XPUs with Triton; vLLM lists the [models it has tested it on](https://docs.vllm.ai/en/latest/features/batch_invariance/#tested-models).
+- SGLang: [`--enable-deterministic-inference`](https://lmsys.org/blog/2025-09-22-sglang-deterministic/), with 24-55% higher end-to-end latency in the SGLang team's offline Qwen3-8B tests.
+
+This matters for reinforcement learning (RL). On-policy RL trains on completions sampled from the same token probabilities the trainer computes. An inference engine can compute different probabilities from the same weights, which makes the training off-policy. In the article's experiment the reward collapsed when that mismatch went uncorrected. It didn't with an off-policy correction (importance weighting), nor with bit-identical probabilities in the sampler and the trainer.
 
 ## Reproduce the software and system environment
 
