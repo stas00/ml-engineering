@@ -1605,7 +1605,37 @@ Here is the same measurement on 1x and 4x P5en nodes (AWS) - 8x H200 per node, N
 
 With the same 400GBps per node out, the 4 H200 nodes reach 350GBps from 2GiB up, 93% of the 4 B200 nodes' ~377GBps, while a single H200 node reaches 58% of a single B200 node's ~839GBps, so leaving the node costs H200 1.4x where it costs B200 2.2x: the closer the intra-node fabric is to the inter-node one, the less the node boundary costs. By model 2 below, the 16GiB reduction took `16GiB / (350.16GBps / 1.9375)` = 95.06ms, in which each node pushed `2*(32-1)/32 * 16GiB` = 31GiB out over its 400GBps, which takes 83.2ms - 88% of line rate, against B200's 94%.
 
-At large payloads leaving the node costs about 2x on B200 and 1.4x on H200, not 18x.
+Here is the same measurement on 1x and 4x P6-B300 nodes (AWS) - 8x B300 per node, NVLink 5 inside, 16x 50GBps EFA out, so 800GBps per node, twice P6-B200's - on the same `torch=2.14.0+cu130, cuda=13.0, nccl=2.30.7`, the bandwidths each the mean of 2 sweeps:
+
+| payload |     1 node |    4 nodes | slowdown | 1-node algorithm | 4-node algorithm |
+| ------: | ---------: | ---------: | -------: | :--------------- | :--------------- |
+|   32KiB |   2.12GBps |   0.67GBps |     3.2x | Ring LL          | Tree LL          |
+|   64KiB |   4.03GBps |   1.32GBps |     3.0x | Ring LL          | Tree LL          |
+|  128KiB |   7.92GBps |   2.59GBps |     3.1x | Ring LL          | Tree LL          |
+|  256KiB |  14.98GBps |   4.66GBps |     3.2x | Ring LL          | Tree LL          |
+|  512KiB |  29.03GBps |   7.41GBps |     3.9x | Ring LL          | Tree LL128       |
+|    1MiB |  57.70GBps |  13.87GBps |     4.2x | Ring LL          | Tree LL128       |
+|    2MiB | 104.57GBps |  25.27GBps |     4.1x | Ring LL          | Tree LL128       |
+|    4MiB | 130.29GBps |  42.43GBps |     3.1x | NVLS Simple      | Tree LL128       |
+|    8MiB | 202.00GBps |  53.42GBps |     3.8x | NVLS Simple      | Tree LL128       |
+|   16MiB | 296.48GBps |  98.32GBps |     3.0x | NVLS Simple      | Tree LL128       |
+|   32MiB | 363.66GBps | 141.74GBps |     2.6x | NVLS Simple      | Tree LL128       |
+|   64MiB | 421.61GBps | 241.66GBps |     1.7x | NVLS Simple      | Ring LL128       |
+|  128MiB | 594.44GBps | 376.44GBps |     1.6x | NVLS Simple      | Ring LL128       |
+|  256MiB | 659.01GBps | 489.39GBps |     1.3x | NVLS Simple      | Ring LL128       |
+|  512MiB | 703.51GBps | 570.55GBps |     1.2x | NVLS Simple      | Ring LL128       |
+|    1GiB | 727.53GBps | 664.50GBps |     1.1x | NVLS Simple      | Ring Simple      |
+|    2GiB | 741.28GBps | 752.33GBps |     1.0x | NVLS Simple      | Ring Simple      |
+|    4GiB | 749.49GBps | 753.70GBps |     1.0x | NVLS Simple      | Ring Simple      |
+|    8GiB | 835.47GBps | 761.37GBps |     1.1x | NVLS Simple      | Ring Simple      |
+|   16GiB | 842.77GBps | 762.10GBps |     1.1x | NVLS Simple      | Ring Simple      |
+
+- From 16MiB up a single B300 node came within 1% of a single B200 node.
+- From 2GiB up 4 B300 nodes reached 752GBps to 762GBps, about twice the 4 B200 nodes at the same payloads.
+- At 4GiB on 4 nodes the default was `Ring`, as on B200: forcing `Ring` came within 0.2% of it, and forcing `NVLSTree` gave 15% lower `busbw`.
+- On 4 nodes NCCL switched from `Tree` to `Ring` at 64MiB rather than 32MiB, and in this sweep didn't pick `NVLSTree`, which B200 got at 128MiB-256MiB.
+
+At large payloads leaving the node costs about 2x on B200 and 1.4x on H200, not 18x, and 1.1x on B300.
 
 The reason is that an inter-node NCCL collective does not stop using NVLink - it leans on it for nearly all of the data movement, and it keeps every NIC in the node busy at the same time. A ring, for example, visits all 8 accelerators of a node over NVLink before hopping to the next node, so only 1 hop in 8 crosses the slow links, and NCCL runs several rings at once, each leaving the node through a different accelerator's NIC. A hierarchical algorithm gets there differently: it reduces within each node first, sends only the reduced shard out over the network, and then broadcasts the result back inside each node.
 
@@ -1670,9 +1700,9 @@ It also only reaches its plateau at large payloads. The same 4-node measurements
 
 Now the caveat that matters most: these percentages describe this system, and they may or may not translate to another one. The conversion itself is topology and algorithm only - `g` accelerators per node, `k` nodes, `n` ranks, no link speeds appear in it - so that part transfers anywhere. The *value* it produces does not, because it depends on how the intra-node and inter-node fabrics are balanced against each other, and that balance is a property of the node type.
 
-B300 shows how far that balance can shift without even changing accelerator generation: it keeps [NVLink 5](#nvlink) at the same 900GBps per accelerator as B200, while its inter-node side is twice as fast - 800Gbps per accelerator against B200's 400Gbps. Whatever the algorithm, the inter-node time shrinks in proportion while the NVLink time doesn't move at all, so a larger share of the elapsed time is intra-node work, and a figure that charges all of that time to the NICs has to be read differently - and the tuner may well pick a different algorithm there to begin with. What the per-accelerator rate actually comes out as there is unknown - this benchmark has not been run on a B300 cluster - so derive the number from that system's own measurements instead of carrying 94% across.
+B300 shows how far that balance can shift without even changing accelerator generation: it keeps [NVLink 5](#nvlink) at the same 900GBps per accelerator as B200, while its inter-node side is twice as fast - 800Gbps per accelerator against B200's 400Gbps. Whatever the algorithm, the inter-node time shrinks in proportion while the NVLink time doesn't move at all, so a larger share of the elapsed time is intra-node work, and a figure that charges all of that time to the NICs has to be read differently - and the tuner may well pick a different algorithm there to begin with. At 16GiB the 4 B300 nodes ran `Ring` and reached `762.10GBps / 8` = 95.26GBps per accelerator, 95% of the 100GBps each accelerator has there, against B200's 94%.
 
-footnote: the conversion depends on the algorithm - `busbw / g` for model 2's ring and `busbw * (k-1)/(n-1)` for model 3's hierarchical exchange, see [Inter-node speed depends on intra-node speed](#inter-node-speed-depends-on-intra-node-speed) - and NCCL picks the algorithm per payload size, so capture `NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,TUNING` alongside the numbers. Applying the wrong one is not a small error: the hierarchical formula would have put the 16GiB row above at 73% instead of 94%.
+footnote: the conversion depends on the algorithm - `busbw / g` for model 2's ring and `busbw * (k-1)/(n-1)` for model 3's hierarchical exchange, see [Inter-node speed depends on intra-node speed](#inter-node-speed-depends-on-intra-node-speed) - and NCCL picks the algorithm per payload size, so capture `NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,TUNING` alongside the numbers. Applying the wrong one is not a small error: the hierarchical formula would have put the B200 16GiB row above at 73% instead of 94%.
 
 For how to get these numbers out of a provider in the first place, see [Ask for the actual performance numbers](../insights/how-to-choose-cloud-provider.md#ask-for-the-actual-performance-numbers).
 

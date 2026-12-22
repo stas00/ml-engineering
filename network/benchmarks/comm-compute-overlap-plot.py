@@ -42,73 +42,75 @@ SEGMENTS = (
 #      step compute alone, step overlapped[, the compute slowdown the benchmark printed, where the ms above round to
 #      a different one]
 FIGURES = {
-    "dp-seqlen8192": dict(
-        title="Data-parallel patterns, 8Ki tokens per GPU",
-        subtitle="8x B200, 32 layers of Llama-3.1-8B, 8Ki tokens per GPU in sequences of 8Ki",
+    "dp-seqlen32768": dict(
+        gpu="8xb300",
+        title="Data-parallel patterns, 32Ki tokens per GPU",
+        subtitle="8x B300, 32 layers of Llama-3.1-8B, 32Ki tokens per GPU in sequences of 32Ki",
         label="slowdown",
         rows=[
-            ("fsdp (ZeRO-2 mode)", 116.61, 11.44, 273.57, 14.99, 0, 389.92, 414.93),
-            ("ddp", 116.49, 0, 273.30, 30.87, 0, 389.31, 416.73),
-            ("fsdp", 116.51, 11.80, 274.24, 23.19, 0, 390.15, 424.31),
-            ("fsdp separate_rs_group=1", 116.55, 11.61, 273.95, 26.02, 0, 389.65, 426.84),
-            ("ds-zero2 overlap_comm=1", 116.45, 0, 273.45, 21.42, 22.02, 389.30, 429.91),
-            ("ds-zero3", 116.62, 12.00, 273.41, 32.57, 0, 389.82, 431.00),
-            ("ds-zero2", 116.56, 0, 273.40, 44.83, 21.18, 389.13, 451.66),
+            ("fsdp (ZeRO-2 mode)", 597.28, 13.35, 2118.94, 23.28, 0, 2716.14, 2738.14),
+            ("fsdp", 595.12, 13.14, 2119.19, 28.21, 0, 2714.59, 2742.90),
+            ("fsdp separate_rs_group=1", 590.18, 13.80, 2104.02, 34.15, 0, 2693.84, 2728.45),
+            ("ds-zero2 overlap_comm=1", 592.40, 0, 2105.93, 42.45, 23.06, 2700.14, 2736.56),
+            ("ddp", 602.58, 0, 2156.10, 72.24, 0, 2754.94, 2808.35),
+            ("ds-zero2", 583.36, 0, 2064.84, 60.57, 22.26, 2647.36, 2704.07),
+            ("ds-zero3", 577.80, 27.46, 2064.41, 51.55, 0, 2640.16, 2697.85),
         ]),
-    "dp-seqlen16384": dict(
-        title="Data-parallel patterns, 16Ki tokens per GPU",
-        subtitle="8x B200, 32 layers of Llama-3.1-8B, 16Ki tokens per GPU in sequences of 16Ki",
+    "dp-1-vs-4-nodes-seqlen32768": dict(
+        gpu="8xb300",
+        title="Data-parallel patterns over 1 and 4 nodes, 32Ki tokens per GPU",
+        subtitle="8x B300 nodes, 32 layers of Llama-3.1-8B, 32Ki tokens per GPU in sequences of 32Ki, from separate jobs",
+        label="slowdown", pairs=True,
+        rows=[
+            ("fsdp (ZeRO-2 mode), 1 node", 597.28, 13.35, 2118.94, 23.28, 0, 2716.14, 2738.14),
+            ("fsdp (ZeRO-2 mode), 4 nodes", 604.49, 20.03, 2156.21, 32.22, 0, 2759.36, 2792.09),
+            ("ds-zero2 overlap_comm=1, 1 node", 592.40, 0, 2105.93, 42.45, 23.06, 2700.14, 2736.56),
+            ("ds-zero2 overlap_comm=1, 4 nodes", 607.84, 0, 2158.17, 64.31, 25.54, 2766.38, 2806.53),
+            ("fsdp, 1 node", 595.12, 13.14, 2119.19, 28.21, 0, 2714.59, 2742.90),
+            ("fsdp, 4 nodes", 601.40, 18.72, 2158.78, 35.04, 0, 2758.94, 2799.89),
+            ("fsdp separate_rs_group=1, 1 node", 590.18, 13.80, 2104.02, 34.15, 0, 2693.84, 2728.45),
+            ("fsdp separate_rs_group=1, 4 nodes", 604.64, 18.73, 2157.75, 37.58, 0, 2761.83, 2804.37),
+            ("ds-zero2, 1 node", 583.36, 0, 2064.84, 60.57, 22.26, 2647.36, 2704.07),
+            ("ds-zero2, 4 nodes", 607.11, 0, 2158.74, 84.80, 24.12, 2765.08, 2833.06),
+            ("ds-zero3, 1 node", 577.80, 27.46, 2064.41, 51.55, 0, 2640.16, 2697.85),
+            ("ds-zero3, 4 nodes", 605.60, 34.27, 2150.45, 70.66, 0, 2754.81, 2832.46),
+            ("ddp, 1 node", 602.58, 0, 2156.10, 72.24, 0, 2754.94, 2808.35),
+            ("ddp, 4 nodes", 602.42, 0, 2152.68, 141.64, 0, 2754.43, 2851.87),
+        ]),
+    "dp-seqlen65536": dict(
+        gpu="8xb300",
+        title="Data-parallel patterns, 64Ki tokens per GPU",
+        subtitle="8x B300, 32 layers of Llama-3.1-8B, 64Ki tokens per GPU in sequences of 64Ki",
         label="slowdown",
         rows=[
-            ("fsdp (ZeRO-2 mode)", 262.11, 11.43, 637.95, 12.04, 0, 898.90, 921.14),
-            ("fsdp", 262.55, 10.63, 637.76, 17.79, 0, 898.86, 926.74),
-            ("ddp", 261.46, 0, 636.81, 36.81, 0, 897.91, 927.75),
-            ("ds-zero2 overlap_comm=1", 262.48, 0, 636.56, 16.26, 21.65, 896.53, 928.50),
-            ("fsdp separate_rs_group=1", 262.08, 10.92, 636.33, 23.22, 0, 897.62, 930.11),
-            ("ds-zero3", 260.08, 16.00, 635.53, 32.23, 0, 894.26, 937.18),
-            ("ds-zero2", 261.25, 0, 636.74, 45.75, 21.53, 895.94, 957.74),
+            ("fsdp (ZeRO-2 mode)", 1599.09, 8.49, 5875.20, 21.44, 0, 7470.73, 7486.36),
+            ("fsdp separate_rs_group=1", 1613.71, 12.18, 5938.76, 51.54, 0, 7555.95, 7588.54),
+            ("fsdp", 1594.53, 13.83, 5873.89, 47.08, 0, 7471.58, 7506.41),
+            ("ds-zero2 overlap_comm=1", 1582.49, 0, 5779.31, 72.90, 23.64, 7352.38, 7388.77),
+            ("ds-zero2", 1582.41, 0, 5781.37, 92.18, 24.09, 7363.78, 7410.44),
+            ("ddp", 1586.18, 0, 5826.13, 172.81, 0, 7414.83, 7535.25),
+            ("ds-zero3", 1586.16, 65.83, 5818.16, 127.20, 0, 7402.20, 7549.66),
         ]),
-    "dp-1-vs-4-nodes": dict(
-        title="Data-parallel patterns over 1 and 4 nodes",
-        subtitle="8x B200 nodes, 32 layers of Llama-3.1-8B, 8Ki tokens per GPU in sequences of 8Ki, from separate "
-                 "jobs",
+    "dp-1-vs-4-nodes-seqlen65536": dict(
+        gpu="8xb300",
+        title="Data-parallel patterns over 1 and 4 nodes, 64Ki tokens per GPU",
+        subtitle="8x B300 nodes, 32 layers of Llama-3.1-8B, 64Ki tokens per GPU in sequences of 64Ki, from separate jobs",
         label="slowdown", pairs=True,
         rows=[
-            ("fsdp (ZeRO-2 mode), 1 node", 116.61, 11.44, 273.57, 14.99, 0, 389.92, 414.93),
-            ("fsdp (ZeRO-2 mode), 4 nodes", 117.14, 13.94, 274.73, 19.55, 0, 390.66, 423.41),
-            ("ddp, 1 node", 116.49, 0, 273.30, 30.87, 0, 389.31, 416.73),
-            ("ddp, 4 nodes", 117.28, 0, 274.47, 67.00, 0, 391.21, 454.01),
-            ("fsdp, 1 node", 116.51, 11.80, 274.24, 23.19, 0, 390.15, 424.31),
-            ("fsdp, 4 nodes", 117.36, 14.42, 275.09, 35.22, 0, 391.66, 440.02),
-            ("fsdp separate_rs_group=1, 1 node", 116.55, 11.61, 273.95, 26.02, 0, 389.65, 426.84),
-            ("fsdp separate_rs_group=1, 4 nodes", 117.33, 14.17, 274.47, 32.23, 0, 391.02, 435.92),
-            ("ds-zero2 overlap_comm=1, 1 node", 116.45, 0, 273.45, 21.42, 22.02, 389.30, 429.91),
-            ("ds-zero2 overlap_comm=1, 4 nodes", 117.19, 0, 274.23, 28.46, 48.13, 390.55, 463.59),
-            ("ds-zero3, 1 node", 116.62, 12.00, 273.41, 32.57, 0, 389.82, 431.00),
-            ("ds-zero3, 4 nodes", 117.61, 16.65, 274.50, 51.12, 0, 390.66, 457.55),
-            ("ds-zero2, 1 node", 116.56, 0, 273.40, 44.83, 21.18, 389.13, 451.66),
-            ("ds-zero2, 4 nodes", 117.19, 0, 274.30, 81.87, 41.22, 390.51, 509.19),
-        ]),
-    "dp-1-vs-4-nodes-seqlen16384": dict(
-        title="Data-parallel patterns over 1 and 4 nodes, 16Ki tokens per GPU",
-        subtitle="8x B200 nodes, 32 layers of Llama-3.1-8B, 16Ki tokens per GPU in sequences of 16Ki, from "
-                 "separate jobs",
-        label="slowdown", pairs=True,
-        rows=[
-            ("fsdp (ZeRO-2 mode), 1 node", 262.11, 11.43, 637.95, 12.04, 0, 898.90, 921.14),
-            ("fsdp (ZeRO-2 mode), 4 nodes", 264.25, 12.57, 639.36, 17.21, 0, 901.34, 929.07),
-            ("fsdp, 1 node", 262.55, 10.63, 637.76, 17.79, 0, 898.86, 926.74),
-            ("fsdp, 4 nodes", 264.04, 13.48, 640.55, 26.62, 0, 903.36, 940.60),
-            ("ddp, 1 node", 261.46, 0, 636.81, 36.81, 0, 897.91, 927.75),
-            ("ddp, 4 nodes", 264.49, 0, 639.74, 89.19, 0, 901.22, 981.92),
-            ("ds-zero2 overlap_comm=1, 1 node", 262.48, 0, 636.56, 16.26, 21.65, 896.53, 928.50),
-            ("ds-zero2 overlap_comm=1, 4 nodes", 264.00, 0, 639.31, 22.12, 46.02, 901.35, 959.64),
-            ("fsdp separate_rs_group=1, 1 node", 262.08, 10.92, 636.33, 23.22, 0, 897.62, 930.11),
-            ("fsdp separate_rs_group=1, 4 nodes", 264.54, 12.24, 638.52, 30.89, 0, 900.35, 942.04),
-            ("ds-zero3, 1 node", 260.08, 16.00, 635.53, 32.23, 0, 894.26, 937.18),
-            ("ds-zero3, 4 nodes", 262.93, 18.09, 638.22, 54.79, 0, 899.93, 964.54),
-            ("ds-zero2, 1 node", 261.25, 0, 636.74, 45.75, 21.53, 895.94, 957.74),
-            ("ds-zero2, 4 nodes", 264.69, 0, 639.33, 91.03, 44.88, 901.36, 1026.20),
+            ("fsdp (ZeRO-2 mode), 1 node", 1599.09, 8.49, 5875.20, 21.44, 0, 7470.73, 7486.36),
+            ("fsdp (ZeRO-2 mode), 4 nodes", 1618.82, 10.67, 5955.94, 48.04, 0, 7575.39, 7597.81),
+            ("fsdp separate_rs_group=1, 1 node", 1613.71, 12.18, 5938.76, 51.54, 0, 7555.95, 7588.54),
+            ("fsdp separate_rs_group=1, 4 nodes", 1617.93, 12.18, 5944.60, 61.36, 0, 7563.49, 7598.08),
+            ("ds-zero2 overlap_comm=1, 1 node", 1582.49, 0, 5779.31, 72.90, 23.64, 7352.38, 7388.77),
+            ("ds-zero2 overlap_comm=1, 4 nodes", 1611.47, 0, 5938.42, 125.45, 25.95, 7549.71, 7585.89),
+            ("fsdp, 1 node", 1594.53, 13.83, 5873.89, 47.08, 0, 7471.58, 7506.41),
+            ("fsdp, 4 nodes", 1615.29, 12.74, 5937.23, 68.79, 0, 7554.27, 7599.43),
+            ("ds-zero2, 1 node", 1582.41, 0, 5781.37, 92.18, 24.09, 7363.78, 7410.44),
+            ("ds-zero2, 4 nodes", 1615.90, 0, 5956.26, 138.22, 26.25, 7573.59, 7634.34),
+            ("ds-zero3, 1 node", 1586.16, 65.83, 5818.16, 127.20, 0, 7402.20, 7549.66),
+            ("ds-zero3, 4 nodes", 1612.36, 149.73, 5926.42, 171.31, 0, 7535.46, 7786.33),
+            ("ddp, 1 node", 1586.18, 0, 5826.13, 172.81, 0, 7414.83, 7535.25),
+            ("ddp, 4 nodes", 1616.25, 0, 5929.04, 683.59, 0, 7543.64, 8117.62),
         ]),
     "tp-sp-megatron": dict(
         title="Tensor parallelism, with and without Megatron-LM's sequence parallelism",
@@ -211,7 +213,7 @@ def draw(name, fig_def, out_dir):
     fig.tight_layout()
     fig.legend(handles=[Patch(color=color, label=label) for i, (label, color) in enumerate(SEGMENTS) if i in used],
                fontsize=7, ncol=len(used), loc="upper center", bbox_to_anchor=(0.5, 0), frameon=False)
-    path = out_dir / f"comm-compute-overlap-{name}-8xb200.png"
+    path = out_dir / f"comm-compute-overlap-{name}-{fig_def.get('gpu', '8xb200')}.png"
     fig.savefig(path, dpi=200, bbox_inches="tight")
     plt.close(fig)
     print(f"saved {path}")

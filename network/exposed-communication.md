@@ -26,242 +26,250 @@ The data-parallel patterns:
 
 - **`ddp`** - PyTorch's [DDP](../training/model-parallelism/README.md#ddp) ([paper](https://arxiv.org/abs/2006.15704)): backward all-reduces the gradients in buckets of whole parameters, each as soon as it reaches the size in MiB that the `bucket_cap_mb` argument sets, while it goes on computing the gradients of the earlier layers.
 - **`fsdp`** - PyTorch's [FSDP2](../training/model-parallelism/README.md#zero-data-parallelism) ([paper](https://arxiv.org/abs/2304.11277)), with `fully_shard()` on each transformer layer: each layer's parameters are all-gathered a layer ahead of its compute, in forward and again in backward unless `reshard_after_forward` is `False`, and backward reduce-scatters each layer's gradients. With `reshard_after_forward=False`, `reshard_after_forward=0` in the benchmark, each layer keeps its gathered parameters from its forward until its backward, as FSDP1's `ShardingStrategy.SHARD_GRAD_OP` does. The tables call this setting `fsdp` (ZeRO-2 mode), a name for its memory: unlike `ds-zero2` it all-gathers in forward, not after the optimizer step. The reduce-scatters share the all-gathers' NCCL communicator, which runs its collectives one at a time, unless `separate_rs_group=1` gives them one of their own, as FSDP2's `set_separate_reduce_scatter_group()` method does.
-- **`ds-zero2`** - DeepSpeed's [ZeRO-2](../training/model-parallelism/README.md#zero-data-parallelism) ([paper](https://arxiv.org/abs/1910.02054)): backward all-reduces the gradients in buckets of as many elements as the `reduce_bucket_size` config key sets, and after the optimizer step the updated parameters are all-gathered in one call. With the `overlap_comm` config key at its default, `overlap_comm=0`, the all-reduces run on the compute stream, so backward waits for each, and with `overlap_comm=1` they run on a stream of their own while backward goes on. With `overlap_comm=1` ZeRO-1 makes the same collectives, and the benchmark's `ds-zero1` pattern came within 0.2ms of `ds-zero2`, so the tables show only `ds-zero2`.
+- **`ds-zero2`** - DeepSpeed's [ZeRO-2](../training/model-parallelism/README.md#zero-data-parallelism) ([paper](https://arxiv.org/abs/1910.02054)): backward all-reduces the gradients in buckets of as many elements as the `reduce_bucket_size` config key sets, and after the optimizer step the updated parameters are all-gathered in one call. With the `overlap_comm` config key at its default, `overlap_comm=0`, the all-reduces run on the compute stream, so backward waits for each, and with `overlap_comm=1` they run on a stream of their own while backward goes on. With `overlap_comm=1` ZeRO-1 makes the same collectives, and `ds-zero1` exposed 2.6ms more than `ds-zero2` over 1 node with 32Ki tokens per GPU and 9ms less with 64Ki, so the tables show only `ds-zero2`.
 - **`ds-zero3`** - DeepSpeed's [ZeRO-3](../training/model-parallelism/README.md#zero-data-parallelism) ([paper](https://arxiv.org/abs/1910.02054)): each linear layer's weight is all-gathered when its module needs it, with a prefetch of the next weights of up to as many elements as the `stage3_prefetch_bucket_size` config key sets, and backward reduce-scatters the gradients in buckets of `reduce_bucket_size` elements on a stream of its own.
 
 The next 2 sections give every pattern's measurements over 1 node and over 4, and the 4 after them explain what drove each pattern's numbers: [DDP's](#ddps-exposed-communication), [FSDP2's](#fsdp2s-exposed-communication), [DeepSpeed ZeRO-2's](#deepspeed-zero-2s-exposed-communication) and [DeepSpeed ZeRO-3's](#deepspeed-zero-3s-exposed-communication) exposed communication.
 
 ### Data-parallel patterns measured on a single node
 
-Here is each pattern with the defaults of its framework unless the row names a setting, with 8Ki tokens per GPU, sorted by compute slowdown, ascending. The compute alone took about 389ms:
+Here is each pattern on one 8x B300 node, with full activation checkpointing and the defaults of its framework unless the row names a setting, with 32Ki tokens per GPU in one sequence, sorted by compute slowdown, ascending. Each row is the one of 5 runs with the median exposed comm over the step. The compute alone took about 2.7s:
 
 | pattern                               | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------------------------------------ | ------------------: | ------------------: | --------------------: | -----------: |
-| `fsdp` (ZeRO-2 mode)                  |                6.4% |             47.28ms |               25.02ms |          53% |
-| `ddp`                                 |                7.0% |             54.16ms |               27.42ms |          51% |
-| `fsdp`                                |                8.8% |             66.92ms |               34.17ms |          51% |
-| `fsdp` with `separate_rs_group=1`     |                9.5% |             64.59ms |               37.18ms |          58% |
-| `ds-zero2` with `overlap_comm=1`      |               10.4% |             55.51ms |               40.61ms |          73% |
-| `ds-zero3`                            |               10.6% |             69.49ms |               41.18ms |          59% |
-| `ds-zero2`                            |               16.1% |             57.88ms |               62.53ms |         108% |
+| `fsdp` (ZeRO-2 mode)                  |                0.8% |             46.85ms |               22.00ms |          47% |
+| `fsdp`                                |                1.0% |             66.26ms |               28.31ms |          43% |
+| `fsdp` with `separate_rs_group=1`     |                1.3% |             64.38ms |               34.61ms |          54% |
+| `ds-zero2` with `overlap_comm=1`      |                1.3% |             54.38ms |               36.41ms |          67% |
+| `ddp`                                 |                1.9% |             53.68ms |               53.41ms |         100% |
+| `ds-zero2`                            |                2.1% |             57.48ms |               56.71ms |          99% |
+| `ds-zero3`                            |                2.2% |             71.02ms |               57.69ms |          81% |
 
 `ddp` communicates only in backward. The FSDP2 rows and ZeRO-3 all-gather the parameters in forward as well, and all but `fsdp` (ZeRO-2 mode) all-gather them again in backward. `ds-zero2` all-gathers them after the optimizer step, where no compute overlaps with it.
 
-Here is each pattern's step split into its phases, in the order of the table above: the communication in forward, then in backward, then after the optimizer step, leaving out the phases that communicate nothing. Each phase is timed by its slowest rank, which isn't the same rank in every phase, so the phases add up to a little more than the step:
+Here is each pattern's step split into phases, in the order of the table above, leaving out the phases that communicate nothing. Each phase is timed by its slowest rank, not always the same one, so the phases add up to more than the step:
 
 | pattern                               | phase                    | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------------------------------------ | :----------------------- | ------------------: | --------------------: | -----------: |
-| `fsdp` (ZeRO-2 mode)                  | forward                  |             22.30ms |               11.44ms |          51% |
-| `fsdp` (ZeRO-2 mode)                  | backward                 |             24.98ms |               14.99ms |          60% |
-| `ddp`                                 | backward                 |             54.06ms |               30.87ms |          57% |
-| `fsdp`                                | forward                  |             22.37ms |               11.80ms |          53% |
-| `fsdp`                                | backward                 |             44.61ms |               23.19ms |          52% |
-| `fsdp` with `separate_rs_group=1`     | forward                  |             22.33ms |               11.61ms |          52% |
-| `fsdp` with `separate_rs_group=1`     | backward                 |             42.30ms |               26.02ms |          62% |
-| `ds-zero2` with `overlap_comm=1`      | backward                 |             36.93ms |               21.42ms |          58% |
-| `ds-zero2` with `overlap_comm=1`      | after the optimizer step |             18.49ms |               22.02ms |         119% |
-| `ds-zero3`                            | forward                  |             24.39ms |               12.00ms |          49% |
-| `ds-zero3`                            | backward                 |             45.13ms |               32.57ms |          72% |
-| `ds-zero2`                            | backward                 |             39.34ms |               44.83ms |         114% |
-| `ds-zero2`                            | after the optimizer step |             18.47ms |               21.18ms |         115% |
+| `fsdp` (ZeRO-2 mode)                  | forward                  |             21.91ms |               13.35ms |          61% |
+| `fsdp` (ZeRO-2 mode)                  | backward                 |             24.98ms |               23.28ms |          93% |
+| `fsdp`                                | forward                  |             22.09ms |               13.14ms |          60% |
+| `fsdp`                                | backward                 |             44.27ms |               28.21ms |          64% |
+| `fsdp` with `separate_rs_group=1`     | forward                  |             22.00ms |               13.80ms |          63% |
+| `fsdp` with `separate_rs_group=1`     | backward                 |             42.49ms |               34.15ms |          80% |
+| `ds-zero2` with `overlap_comm=1`      | backward                 |             36.03ms |               42.45ms |         118% |
+| `ds-zero2` with `overlap_comm=1`      | after the optimizer step |             18.25ms |               23.06ms |         126% |
+| `ddp`                                 | backward                 |             53.57ms |               72.24ms |         135% |
+| `ds-zero2`                            | backward                 |             39.01ms |               60.57ms |         155% |
+| `ds-zero2`                            | after the optimizer step |             18.38ms |               22.26ms |         121% |
+| `ds-zero3`                            | forward                  |             24.37ms |               27.46ms |         113% |
+| `ds-zero3`                            | backward                 |             46.76ms |               51.55ms |         110% |
 
 And drawn by [comm-compute-overlap-plot.py](benchmarks/comm-compute-overlap-plot.py): each bar is forward's compute alone and the communication exposed in forward, then the same for backward, then the communication exposed after the optimizer step, with the step's time as the label at the end of the bar:
 
-![comm-compute-overlap-bench data-parallel patterns with 8Ki tokens per GPU](benchmarks/images/comm-compute-overlap-dp-seqlen8192-8xb200.png)
+![comm-compute-overlap-bench data-parallel patterns with 32Ki tokens per GPU](benchmarks/images/comm-compute-overlap-dp-seqlen32768-8xb300.png)
 
-The phases of `ddp` and the DeepSpeed rows added up to 3.5ms to 4.0ms more than their steps, and those of the FSDP2 rows 1.3ms to 1.7ms more, as FSDP2 [keeps the ranks closer together](#fsdp2s-exposed-communication).
+The phases of `ddp` and the DeepSpeed rows, forward included, added up to 23ms to 27ms more than their steps, and those of the FSDP2 rows 13ms to 15ms more, which fits how FSDP2 [keeps the ranks closer together](#fsdp2s-exposed-communication).
 
-Here are the same patterns with 16Ki tokens per GPU, from the same run as the table above, sorted by compute slowdown, ascending:
+Here are the same patterns with 64Ki tokens per GPU, sorted by compute slowdown, ascending:
 
 | pattern                               | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------------------------------------ | ------------------: | ------------------: | --------------------: | -----------: |
-| `fsdp` (ZeRO-2 mode)                  |                2.5% |             47.22ms |               22.25ms |          47% |
-| `fsdp`                                |                3.1% |             66.91ms |               27.88ms |          42% |
-| `ddp`                                 |                3.3% |             54.15ms |               29.85ms |          55% |
-| `ds-zero2` with `overlap_comm=1`      |                3.6% |             55.56ms |               31.97ms |          58% |
-| `fsdp` with `separate_rs_group=1`     |                3.6% |             65.47ms |               32.49ms |          50% |
-| `ds-zero3`                            |                4.8% |             70.16ms |               42.91ms |          61% |
-| `ds-zero2`                            |                6.9% |             57.88ms |               61.81ms |         107% |
+| `fsdp` (ZeRO-2 mode)                  |                0.2% |             48.17ms |               15.63ms |          32% |
+| `fsdp` with `separate_rs_group=1`     |                0.4% |             63.39ms |               32.60ms |          51% |
+| `fsdp`                                |                0.5% |             66.67ms |               34.83ms |          52% |
+| `ds-zero2` with `overlap_comm=1`      |                0.5% |             54.30ms |               36.38ms |          67% |
+| `ds-zero2`                            |                0.6% |             57.33ms |               46.66ms |          81% |
+| `ddp`                                 |                1.6% |             53.63ms |              120.43ms |         225% |
+| `ds-zero3`                            |                2.0% |             70.25ms |              147.46ms |         210% |
 
-The collectives took as long as with 8Ki tokens, while the compute alone took about 897ms, more than twice as long, so every compute slowdown was smaller.
+A row's 5 runs spread by 5ms to 21ms in exposed comm, except with 64Ki tokens `ds-zero3`'s by 69ms and `ddp`'s by 269ms, 2 of whose runs exposed over 300ms.
 
-Here are their steps split into phases, as with 8Ki tokens, in the order of the table above:
+The collectives took about as long as with 32Ki tokens and the compute alone 2.8 times as long, about 7.4s, so most compute slowdowns fell to 0.2% to 0.6% and `ddp`'s to 1.6%, but `ds-zero3`'s only to 2.0%.
+
+And split into phases:
 
 | pattern                               | phase                    | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------------------------------------ | :----------------------- | ------------------: | --------------------: | -----------: |
-| `fsdp` (ZeRO-2 mode)                  | forward                  |             22.26ms |               11.43ms |          51% |
-| `fsdp` (ZeRO-2 mode)                  | backward                 |             24.97ms |               12.04ms |          48% |
-| `fsdp`                                | forward                  |             22.42ms |               10.63ms |          47% |
-| `fsdp`                                | backward                 |             44.59ms |               17.79ms |          40% |
-| `ddp`                                 | backward                 |             54.05ms |               36.81ms |          68% |
-| `ds-zero2` with `overlap_comm=1`      | backward                 |             37.00ms |               16.26ms |          44% |
-| `ds-zero2` with `overlap_comm=1`      | after the optimizer step |             18.49ms |               21.65ms |         117% |
-| `fsdp` with `separate_rs_group=1`     | forward                  |             22.35ms |               10.92ms |          49% |
-| `fsdp` with `separate_rs_group=1`     | backward                 |             43.30ms |               23.22ms |          54% |
-| `ds-zero3`                            | forward                  |             24.27ms |               16.00ms |          66% |
-| `ds-zero3`                            | backward                 |             45.90ms |               32.23ms |          70% |
-| `ds-zero2`                            | backward                 |             39.33ms |               45.75ms |         116% |
-| `ds-zero2`                            | after the optimizer step |             18.48ms |               21.53ms |         116% |
+| `fsdp` (ZeRO-2 mode)                  | forward                  |             22.12ms |                8.49ms |          38% |
+| `fsdp` (ZeRO-2 mode)                  | backward                 |             26.10ms |               21.44ms |          82% |
+| `fsdp` with `separate_rs_group=1`     | forward                  |             22.04ms |               12.18ms |          55% |
+| `fsdp` with `separate_rs_group=1`     | backward                 |             41.38ms |               51.54ms |         125% |
+| `fsdp`                                | forward                  |             22.33ms |               13.83ms |          62% |
+| `fsdp`                                | backward                 |             44.31ms |               47.08ms |         106% |
+| `ds-zero2` with `overlap_comm=1`      | backward                 |             35.99ms |               72.90ms |         203% |
+| `ds-zero2` with `overlap_comm=1`      | after the optimizer step |             18.25ms |               23.64ms |         130% |
+| `ds-zero2`                            | backward                 |             38.99ms |               92.18ms |         236% |
+| `ds-zero2`                            | after the optimizer step |             18.23ms |               24.09ms |         132% |
+| `ddp`                                 | backward                 |             53.53ms |              172.81ms |         323% |
+| `ds-zero3`                            | forward                  |             24.36ms |               65.83ms |         270% |
+| `ds-zero3`                            | backward                 |             45.16ms |              127.20ms |         282% |
 
 And the corresponding plot:
 
-![comm-compute-overlap-bench data-parallel patterns with 16Ki tokens per GPU](benchmarks/images/comm-compute-overlap-dp-seqlen16384-8xb200.png)
+![comm-compute-overlap-bench data-parallel patterns with 64Ki tokens per GPU](benchmarks/images/comm-compute-overlap-dp-seqlen65536-8xb300.png)
 
-With the longer compute most rows exposed less in backward than with 8Ki tokens, except `ddp`, as [DDP's exposed communication](#ddps-exposed-communication) explains, and ZeRO-3 exposed more in forward, as [DeepSpeed ZeRO-3's exposed communication](#deepspeed-zero-3s-exposed-communication) explains. `fsdp`, `ddp`, `ds-zero2` with `overlap_comm=1` and `fsdp` with `separate_rs_group=1` came within 0.5 percentage points of each other.
+With the longer compute every row but `fsdp` (ZeRO-2 mode) exposed more in backward than with 32Ki tokens, and `ddp` and `ds-zero3` the most. Forward exposed about as much or less in the FSDP2 rows and [more in `ds-zero3`](#deepspeed-zero-3s-exposed-communication).
 
 ### Data-parallel patterns measured across nodes
 
-The multi-node numbers were measured on 4 8x B200 nodes, 32 GPUs, with NVLink within each node and 8 400Gbps [EFA](README.md#efa) NICs per node between them (`torch=2.14.0+cu130`, `nccl=2.30.7`). They are likely to be different with another number of nodes, another GPU or another network.
+The multi-node numbers were measured on 4 8x B300 nodes, 32 GPUs, with NVLink within each node and 16 400Gbps [EFA](README.md#efa) devices per node between them (`torch=2.14.0+cu130`, `nccl=2.30.7`). They are likely to be different with another number of nodes, another GPU or another network.
 
-Here are the data-parallel patterns over 4 nodes with 8Ki tokens per GPU, sorted by compute slowdown, ascending. Their 1-node runs, from a separate run with the same software, are the 8Ki-token table of [Data-parallel patterns measured on a single node](#data-parallel-patterns-measured-on-a-single-node):
+Here are the patterns over 4 nodes with 32Ki tokens per GPU, picked and sorted the same way. Their 1-node runs, with the same software, are the 32Ki-token table of [Data-parallel patterns measured on a single node](#data-parallel-patterns-measured-on-a-single-node):
 
-| pattern                               | compute<br>slowdown | exposed<br>comm<br>ms | comm<br>alone |
-| :------------------------------------ | ------------------: | --------------------: | ------------: |
-| `fsdp` (ZeRO-2 mode)                  |                8.4% |               32.75ms |      121.09ms |
-| `fsdp` with `separate_rs_group=1`     |               11.5% |               44.91ms |      138.75ms |
-| `fsdp`                                |               12.3% |               48.36ms |      165.63ms |
-| `ddp`                                 |               16.1% |               62.80ms |      140.72ms |
-| `ds-zero3`                            |               17.1% |               66.89ms |      160.78ms |
-| `ds-zero2` with `overlap_comm=1`      |               18.7% |               73.04ms |      114.62ms |
-| `ds-zero2`                            |               30.4% |              118.68ms |      117.91ms |
+| pattern                               | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
+| :------------------------------------ | ------------------: | ------------------: | --------------------: | -----------: |
+| `fsdp` (ZeRO-2 mode)                  |                1.2% |             68.59ms |               32.74ms |          48% |
+| `ds-zero2` with `overlap_comm=1`      |                1.5% |             64.07ms |               40.15ms |          63% |
+| `fsdp`                                |                1.5% |             92.46ms |               40.94ms |          44% |
+| `fsdp` with `separate_rs_group=1`     |                1.5% |             83.80ms |               42.54ms |          51% |
+| `ds-zero2`                            |                2.5% |             67.12ms |               67.99ms |         101% |
+| `ds-zero3`                            |                2.8% |            102.23ms |               77.66ms |          76% |
+| `ddp`                                 |                3.5% |            106.22ms |               97.44ms |          92% |
 
-Here is each pattern's step over 4 nodes split into its phases, in the order of the table above:
-
-| pattern                               | phase                    | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
-| :------------------------------------ | :----------------------- | ------------------: | --------------------: | -----------: |
-| `fsdp` (ZeRO-2 mode)                  | forward                  |             50.52ms |               13.94ms |          28% |
-| `fsdp` (ZeRO-2 mode)                  | backward                 |             70.62ms |               19.55ms |          28% |
-| `fsdp` with `separate_rs_group=1`     | forward                  |             50.08ms |               14.17ms |          28% |
-| `fsdp` with `separate_rs_group=1`     | backward                 |             88.69ms |               32.23ms |          36% |
-| `fsdp`                                | forward                  |             50.49ms |               14.42ms |          29% |
-| `fsdp`                                | backward                 |            115.26ms |               35.22ms |          31% |
-| `ddp`                                 | backward                 |            140.62ms |               67.00ms |          48% |
-| `ds-zero3`                            | forward                  |             63.99ms |               16.65ms |          26% |
-| `ds-zero3`                            | backward                 |             96.82ms |               51.12ms |          53% |
-| `ds-zero2` with `overlap_comm=1`      | backward                 |             77.49ms |               28.46ms |          37% |
-| `ds-zero2` with `overlap_comm=1`      | after the optimizer step |             37.10ms |               48.13ms |         130% |
-| `ds-zero2`                            | backward                 |             80.83ms |               81.87ms |         101% |
-| `ds-zero2`                            | after the optimizer step |             37.03ms |               41.22ms |         111% |
-
-And the corresponding plot, with each pattern's 1-node step above its 4-node one:
-
-![comm-compute-overlap-bench data-parallel patterns over 1 and 4 nodes](benchmarks/images/comm-compute-overlap-dp-1-vs-4-nodes-8xb200.png)
-
-The compute alone took as long over 4 nodes as over 1, ~389ms to ~392ms in every row, so only the communication grew. It took 2.0 to 2.6 times as long alone as over 1 node, and the patterns differed in how much of the added time they exposed: the FSDP2 rows 10% to 14% of it, ZeRO-3 28%, DDP 41%, and ZeRO-2 55% with `overlap_comm=1` and 94% with `overlap_comm=0`. So `ddp`, second over 1 node, fell behind all 3 FSDP2 rows.
-
-Here they are with 16Ki tokens per GPU, from the same run as the table above, sorted by compute slowdown, ascending. The 1-node runs are the 16Ki-token table of [Data-parallel patterns measured on a single node](#data-parallel-patterns-measured-on-a-single-node):
-
-| pattern                               | compute<br>slowdown | exposed<br>comm<br>ms | comm<br>alone |
-| :------------------------------------ | ------------------: | --------------------: | ------------: |
-| `fsdp` (ZeRO-2 mode)                  |                3.1% |               27.74ms |      121.21ms |
-| `fsdp`                                |                4.1% |               37.24ms |      166.45ms |
-| `fsdp` with `separate_rs_group=1`     |                4.6% |               41.69ms |      139.56ms |
-| `ds-zero2` with `overlap_comm=1`      |                6.5% |               58.29ms |      114.77ms |
-| `ds-zero3`                            |                7.2% |               64.61ms |      160.91ms |
-| `ddp`                                 |                9.0% |               80.70ms |      140.68ms |
-| `ds-zero2`                            |               13.9% |              124.84ms |      117.86ms |
-
-Here are their steps over 4 nodes split into phases, in the order of the table above:
+And split into phases:
 
 | pattern                               | phase                    | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------------------------------------ | :----------------------- | ------------------: | --------------------: | -----------: |
-| `fsdp` (ZeRO-2 mode)                  | forward                  |             50.69ms |               12.57ms |          25% |
-| `fsdp` (ZeRO-2 mode)                  | backward                 |             70.68ms |               17.21ms |          24% |
-| `fsdp`                                | forward                  |             50.70ms |               13.48ms |          27% |
-| `fsdp`                                | backward                 |            115.75ms |               26.62ms |          23% |
-| `fsdp` with `separate_rs_group=1`     | forward                  |             50.86ms |               12.24ms |          24% |
-| `fsdp` with `separate_rs_group=1`     | backward                 |             88.79ms |               30.89ms |          35% |
-| `ds-zero2` with `overlap_comm=1`      | backward                 |             77.58ms |               22.12ms |          29% |
-| `ds-zero2` with `overlap_comm=1`      | after the optimizer step |             37.15ms |               46.02ms |         124% |
-| `ds-zero3`                            | forward                  |             63.92ms |               18.09ms |          28% |
-| `ds-zero3`                            | backward                 |             96.73ms |               54.79ms |          57% |
-| `ddp`                                 | backward                 |            140.58ms |               89.19ms |          63% |
-| `ds-zero2`                            | backward                 |             80.75ms |               91.03ms |         113% |
-| `ds-zero2`                            | after the optimizer step |             37.02ms |               44.88ms |         121% |
+| `fsdp` (ZeRO-2 mode)                  | forward                  |             27.75ms |               20.03ms |          72% |
+| `fsdp` (ZeRO-2 mode)                  | backward                 |             40.87ms |               32.22ms |          79% |
+| `ds-zero2` with `overlap_comm=1`      | backward                 |             45.99ms |               64.31ms |         140% |
+| `ds-zero2` with `overlap_comm=1`      | after the optimizer step |             18.07ms |               25.54ms |         141% |
+| `fsdp`                                | forward                  |             27.67ms |               18.72ms |          68% |
+| `fsdp`                                | backward                 |             64.87ms |               35.04ms |          54% |
+| `fsdp` with `separate_rs_group=1`     | forward                  |             27.75ms |               18.73ms |          67% |
+| `fsdp` with `separate_rs_group=1`     | backward                 |             56.08ms |               37.58ms |          67% |
+| `ds-zero2`                            | backward                 |             49.01ms |               84.80ms |         173% |
+| `ds-zero2`                            | after the optimizer step |             18.08ms |               24.12ms |         133% |
+| `ds-zero3`                            | forward                  |             39.51ms |               34.27ms |          87% |
+| `ds-zero3`                            | backward                 |             62.78ms |               70.66ms |         113% |
+| `ddp`                                 | backward                 |            106.11ms |              141.64ms |         133% |
 
 And the corresponding plot, with each pattern's 1-node step above its 4-node one:
 
-![comm-compute-overlap-bench data-parallel patterns over 1 and 4 nodes with 16Ki tokens per GPU](benchmarks/images/comm-compute-overlap-dp-1-vs-4-nodes-seqlen16384-8xb200.png)
+![comm-compute-overlap-bench data-parallel patterns over 1 and 4 nodes with 32Ki tokens per GPU](benchmarks/images/comm-compute-overlap-dp-1-vs-4-nodes-seqlen32768-8xb300.png)
 
-The compute alone took ~894ms to ~903ms in every row, over 1 node and over 4, and every compute slowdown was 33% to 56% of that with 8Ki tokens. `ddp` fell to sixth, as it exposed 50.9ms more than over 1 node, against 5.5ms to 9.4ms more for the FSDP2 rows. As over 1 node, the phases of `ddp` and the DeepSpeed rows overshot their steps by more than those of the FSDP2 rows, 9.5ms to 13.2ms against 4.1ms to 4.3ms.
+- The compute alone took about 2.5% longer than over 1 node; the benchmark reports the slowest of 32 GPUs instead of 8.
+- The comm alone took 1.2 to 2.0 times as long as over 1 node, `ddp`'s the most.
+- Every pattern exposed 8ms to 20ms more than over 1 node, except `ds-zero2` with `overlap_comm=1`, 4ms more, and `ddp`, 44ms more. `fsdp` (ZeRO-2 mode) still exposed the least, and `ddp` now the most.
+
+And with 64Ki tokens per GPU, sorted the same way. The 1-node runs are the 64Ki-token table of [Data-parallel patterns measured on a single node](#data-parallel-patterns-measured-on-a-single-node):
+
+| pattern                               | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
+| :------------------------------------ | ------------------: | ------------------: | --------------------: | -----------: |
+| `fsdp` (ZeRO-2 mode)                  |                0.3% |             67.51ms |               22.41ms |          33% |
+| `fsdp` with `separate_rs_group=1`     |                0.5% |             84.29ms |               34.60ms |          41% |
+| `ds-zero2` with `overlap_comm=1`      |                0.5% |             63.70ms |               36.18ms |          57% |
+| `fsdp`                                |                0.6% |             92.90ms |               45.17ms |          49% |
+| `ds-zero2`                            |                0.8% |             67.15ms |               60.75ms |          90% |
+| `ds-zero3`                            |                3.3% |            101.31ms |              250.88ms |         248% |
+| `ddp`                                 |                7.6% |            106.46ms |              573.98ms |         539% |
+
+And split into phases:
+
+| pattern                               | phase                    | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
+| :------------------------------------ | :----------------------- | ------------------: | --------------------: | -----------: |
+| `fsdp` (ZeRO-2 mode)                  | forward                  |             27.65ms |               10.67ms |          39% |
+| `fsdp` (ZeRO-2 mode)                  | backward                 |             39.90ms |               48.04ms |         120% |
+| `fsdp` with `separate_rs_group=1`     | forward                  |             27.82ms |               12.18ms |          44% |
+| `fsdp` with `separate_rs_group=1`     | backward                 |             56.56ms |               61.36ms |         108% |
+| `ds-zero2` with `overlap_comm=1`      | backward                 |             45.64ms |              125.45ms |         275% |
+| `ds-zero2` with `overlap_comm=1`      | after the optimizer step |             18.05ms |               25.95ms |         144% |
+| `fsdp`                                | forward                  |             27.86ms |               12.74ms |          46% |
+| `fsdp`                                | backward                 |             65.13ms |               68.79ms |         106% |
+| `ds-zero2`                            | backward                 |             49.03ms |              138.22ms |         282% |
+| `ds-zero2`                            | after the optimizer step |             18.13ms |               26.25ms |         145% |
+| `ds-zero3`                            | forward                  |             39.15ms |              149.73ms |         382% |
+| `ds-zero3`                            | backward                 |             62.39ms |              171.31ms |         275% |
+| `ddp`                                 | backward                 |            106.35ms |              683.59ms |         643% |
+
+And the corresponding plot, with each pattern's 1-node step above its 4-node one:
+
+![comm-compute-overlap-bench data-parallel patterns over 1 and 4 nodes with 64Ki tokens per GPU](benchmarks/images/comm-compute-overlap-dp-1-vs-4-nodes-seqlen65536-8xb300.png)
+
+- The compute alone took about 2% longer than over 1 node.
+- `ddp` and `ds-zero3` exposed 4.8 and 1.7 times as much as over 1 node, and every other pattern within 15ms of what it exposed over 1 node.
+- As over 1 node, the phases of `ddp` and the DeepSpeed rows overshot their steps by more than those of the FSDP2 rows, 74ms to 114ms against 35ms to 38ms.
+- A row's 5 runs spread by 5ms to 27ms in exposed comm over 4 nodes, except with 32Ki tokens `ddp`'s by 87ms.
 
 ### DDP's exposed communication
 
 Now let's analyze each dp pattern.
 
-`ddp` communicates only in backward, and over 1 node it overlapped about half of that with the compute, but over 4 nodes it fell behind all 3 FSDP2 rows, as its all-reduces no longer fit in backward.
+`ddp` communicates only in backward. With 32Ki tokens per GPU it exposed no more than its comm alone, but with 64Ki 2.2 times its comm alone over 1 node and 5.4 times over 4.
 
 DDP's bucket doesn't split a gradient: it closes once it reaches `bucket_cap_mb`, 25MiB by default, and Llama-3.1-8B's larger weights take 32MiB to 112MiB in bf16, so most weights get an all-reduce of their own: 5 per layer, 160 per step.
 
-With 16Ki tokens per GPU, over 1 node, the same all-reduces exposed more than with 8Ki: traces with NVIDIA's [Nsight Systems](https://developer.nvidia.com/nsight-systems) (`nsys`) profiler, taken as in [NVIDIA Nsight Systems](../debug/pytorch.md#nvidia-nsight-systems), show them slowing each compute kernel next to them as much as with 8Ki tokens, but more compute kernels ran next to them in the longer backward. The all-reduces take SMs from the compute, but limiting them to fewer CTAs didn't help: with [`NCCL_MAX_CTAS`](README.md#nccl_min_ctas-and-nccl_max_ctas) at 8 instead of the 24 that NCCL picked, their comm alone took twice as long, and in 3 runs of each the step took about 10ms longer with 8Ki tokens, where they no longer fit in backward, and only 0.7ms to 2.3ms shorter with 16Ki.
+On 8x B300, traces with NVIDIA's [Nsight Systems](https://developer.nvidia.com/nsight-systems) (`nsys`) profiler, taken as in [NVIDIA Nsight Systems](../debug/pytorch.md#nvidia-nsight-systems), showed the compute next to the all-reduces running 8% to 15% longer than alone with both 32Ki and 64Ki tokens per GPU, but with 64Ki 2.4 times as much compute time ran next to them. The all-reduces take SMs from the compute, but limiting them to fewer thread blocks (CTAs) helped only with 32Ki tokens: with [`NCCL_MAX_CTAS`](README.md#nccl_min_ctas-and-nccl_max_ctas) at 8 instead of the 24 that NCCL picked, their comm alone took twice as long, and in 3 interleaved pairs of runs the step exposed 15ms to 21ms less with 32Ki tokens and 64ms to 81ms more with 64Ki.
 
-Over 4 nodes the all-reduces ran twice as long during backward as in the comm alone, and about 27 of the 160 were still running or queued when backward's compute ended: the step waited about 30ms for them, against under 3ms over 1 node.
+Over 4 nodes with 64Ki tokens, the all-reduce kernels ran on each GPU for 4.7s to 5.6s per step, against 1.5s to 3.9s over 1 node, and the compute next to them ran 13% to 17% longer than alone. So the compute mostly ran slower rather than waited: its stream idled at most 0.11s longer than in the compute alone. Only in 1 of 5 traced steps were many all-reduces left when backward's compute ended, 63 to 65 of the 160, and the step waited 0.2s to 0.3s for them.
 
 ### FSDP2's exposed communication
 
-FSDP2 exposed the least communication over 4 nodes, and `fsdp` (ZeRO-2 mode), which takes more memory, exposed the least over 1 node too.
+`fsdp` (ZeRO-2 mode), which takes more memory, exposed the least per step with both token counts, over 1 node and over 4.
 
 ZeRO-2 mode keeps the gathered parameters from forward to backward, 13GiB for 32 layers of Llama-3.1-8B, so backward only reduce-scatters, while the default `fsdp` all-gathers them again in backward.
 
-About 40% of what `fsdp`'s forward exposed isn't communication: FSDP2 copies each layer's gathered parameters out of the all-gather's buffer on the compute stream, 0.14ms per layer in an `nsys` trace. The copies don't depend on the token count, so forward exposed about as much with 16Ki tokens per GPU.
+FSDP2 copies each layer's gathered parameters out of the all-gather's buffer on the compute stream. In an `nsys` trace with 32Ki tokens per GPU that took 0.14ms per layer, 4.5ms over forward, about a third of the 13.14ms that `fsdp`'s forward exposed. The amount copied doesn't depend on the token count.
 
-On a shared communicator an all-gather waits for the reduce-scatter before it, as section 3.3.2 of the [PyTorch FSDP paper](https://arxiv.org/abs/2304.11277) explains, and `separate_rs_group=1` removes that wait. Over 1 node that made backward worse, as the two collectives running at once took 32 SMs each and slowed the matmuls next to them, but over 4 nodes, where the collectives take longer, it made the step faster, 44.91ms exposed against 48.36ms.
+On a shared communicator an all-gather waits for the reduce-scatter before it, as section 3.3.2 of the [PyTorch FSDP paper](https://arxiv.org/abs/2304.11277) explains, and `separate_rs_group=1` removes that wait. It made no consistent difference: in the 4 step tables it exposed 11ms less to 6ms more than `fsdp`, within the spread of their runs. In an `nsys` trace over 1 node with 32Ki tokens the two collectives then ran at once, with 32 CTAs each, and the compute next to both ran 39% to 68% longer than alone, against 16% to 24% next to one.
 
 FSDP2 keeps the ranks closer together than DDP and ZeRO do: each all-gather waits for its GPU's compute to copy out the previous layer's parameters, so on a faster GPU it starts earlier and holds its SMs longer while it waits for the other GPUs, which slows that GPU down.
 
 ### DeepSpeed ZeRO-2's exposed communication
 
-I recommend you to turn `overlap_comm` on: with its default, `overlap_comm=0`, backward waits for each all-reduce, so ZeRO-2 exposed all of its communication and added the most of all the patterns, 16.1% over 1 node and 30.4% over 4, and `overlap_comm=1` cut that to 10.4% and 18.7%. ZeRO-1 with `overlap_comm=0` all-reduces the gradients only after backward, and exposed 8% to 12% more than ZeRO-2.
+I recommend you to turn `overlap_comm` on: with its default, `overlap_comm=0`, backward waits for each all-reduce, so ZeRO-2 exposed about all of its communication, and with 32Ki tokens per GPU `overlap_comm=1` cut that by 36% over 1 node and 41% over 4. ZeRO-1 with `overlap_comm=0` all-reduces the gradients only after backward, and over 1 node exposed 19% to 34% more than ZeRO-2.
 
-Even with `overlap_comm=1`, ZeRO-2's all-gather of the updated parameters after the optimizer step doesn't overlap with compute at all: it was about half of what ZeRO-2 exposed over 1 node, and two thirds over 4. It also took longer in the step than in the comm alone, at a comm cost above 100%, though in nsys traces all 8 GPUs started it within 0.02ms of each other, so none of them waited for a slower one, and no compute ran next to it. These traces don't show why.
+Even with `overlap_comm=1`, ZeRO-2's all-gather of the updated parameters after the optimizer step doesn't overlap with compute at all, and with 32Ki tokens exposed about two thirds as much as the whole step. It also took longer in the step than in the comm alone, at a comm cost above 100%, though in an `nsys` trace over 1 node all 8 GPUs started it within about 0.03ms of each other. The trace doesn't show why.
 
-Here is ZeRO-2's compute slowdown and comm alone over 1 node with `overlap_comm=1` against its `reduce_bucket_size`, which counts elements and defaults to 5e8 (bolded row), sorted by `reduce_bucket_size`, ascending:
+Here is ZeRO-2's compute slowdown and comm alone over 1 node with `overlap_comm=1` and 32Ki tokens per GPU against its `reduce_bucket_size`, which counts elements and defaults to 5e8 (bolded row), sorted by `reduce_bucket_size`, ascending:
 
-| `reduce_`<br>`bucket_size` | in bf16    | calls  | compute<br>slowdown | comm<br>alone |
-| -------------------------: | ---------: | -----: | ------------------: | ------------: |
-|                     1.31e7 |      25MiB |    192 |               13.3% |       72.03ms |
-|                     1.25e8 |     238MiB |     64 |               10.4% |       59.98ms |
-|                      2.5e8 |     477MiB |     32 |               10.6% |       56.48ms |
-|                    **5e8** | **954MiB** | **15** |           **10.4%** |   **55.51ms** |
-|                        1e9 |    1907MiB |      8 |               10.7% |       55.42ms |
+| `reduce_`<br>`bucket_size` | in bf16    | all-reduce<br>calls | compute<br>slowdown | comm<br>alone<br>ms |
+| -------------------------: | ---------: | ------------------: | ------------------: | ------------------: |
+|                     1.31e7 |      25MiB |                 192 |                2.2% |             69.76ms |
+|                     1.25e8 |     238MiB |                  64 |                1.4% |             58.57ms |
+|                      2.5e8 |     477MiB |                  32 |                1.7% |             55.50ms |
+|                    **5e8** | **954MiB** |              **15** |            **1.3%** |         **54.38ms** |
+|                        1e9 |    1907MiB |                   8 |                1.2% |             54.17ms |
 
 And the same over 4 nodes:
 
-| `reduce_`<br>`bucket_size` | in bf16    | calls  | compute<br>slowdown | comm<br>alone |
-| -------------------------: | ---------: | -----: | ------------------: | ------------: |
-|                     1.31e7 |      25MiB |    192 |               31.4% |      184.84ms |
-|                     1.25e8 |     238MiB |     64 |               18.0% |      141.43ms |
-|                      2.5e8 |     477MiB |     32 |               18.5% |      134.89ms |
-|                    **5e8** | **954MiB** | **15** |           **18.7%** |  **114.62ms** |
-|                        1e9 |    1907MiB |      8 |               19.6% |      112.27ms |
+| `reduce_`<br>`bucket_size` | in bf16    | all-reduce<br>calls | compute<br>slowdown | comm<br>alone<br>ms |
+| -------------------------: | ---------: | ------------------: | ------------------: | ------------------: |
+|                     1.31e7 |      25MiB |                 192 |                3.4% |            139.17ms |
+|                     1.25e8 |     238MiB |                  64 |                1.9% |             88.43ms |
+|                      2.5e8 |     477MiB |                  32 |                1.7% |             79.88ms |
+|                    **5e8** | **954MiB** |              **15** |            **1.3%** |         **63.82ms** |
+|                        1e9 |    1907MiB |                   8 |                1.3% |             58.25ms |
 
-Only buckets far below the default cost more: 1.31e7 elements, 25MiB in bf16 like DDP's default cap, made 192 calls against 15, each with a fixed cost, while from a quarter of the default to twice it the compute slowdown stayed within 0.3 percentage points over 1 node and 1.6 over 4. The [PyTorch DDP paper](https://arxiv.org/abs/2006.15704) describes the same trade-off: bigger buckets mean fewer calls, but a longer wait for the first bucket to fill.
+The smallest bucket, 25MiB in bf16 like DDP's default cap, cost the most, as it made 192 all-reduce calls against 15 at the default, each with a fixed cost. From a quarter of the default to twice it, the compute slowdown changed by under 1 percentage point. The [PyTorch DDP paper](https://arxiv.org/abs/2006.15704) describes the same trade-off: bigger buckets mean fewer calls, but a longer wait for the first bucket to fill.
 
 ### DeepSpeed ZeRO-3's exposed communication
 
-ZeRO-3 exposed more than the default `fsdp`, 41.18ms against 34.17ms over 1 node and 66.89ms against 48.36ms over 4, with about as much communication alone, and over 1 node the difference was all in backward.
+With about as much communication alone as the default `fsdp`, ZeRO-3 exposed about twice as much with 32Ki tokens per GPU, in forward, in backward and over the step, and with 64Ki 4.2 times as much over the step on 1 node and 5.6 times on 4.
 
-In backward ZeRO-3's all-gathers share a communicator with its gradient reduce-scatters, so an all-gather that the next layer needs can wait for a reduce-scatter to finish, and the compute waits for the all-gather. FSDP2's all-gathers queue the same way, but each starts a whole layer before its compute needs it, while ZeRO-3's default `stage3_prefetch_bucket_size` of 5e7 elements is less than one of Llama-3.1-8B's largest weights, so it prefetches about one weight ahead. In `nsys` traces over 4 nodes, about half of the time that ZeRO-3's compute waited for all-gathers went to those that had queued behind a reduce-scatter.
+In backward ZeRO-3's all-gathers share a communicator with its gradient reduce-scatters, so an all-gather that the next layer needs can wait for a reduce-scatter to finish, and the compute waits for the all-gather. FSDP2's all-gathers queue the same way, but each starts a whole layer before its compute needs it, while ZeRO-3's default `stage3_prefetch_bucket_size` of 5e7 elements is less than one of Llama-3.1-8B's largest weights, so it prefetches about one weight ahead. In an `nsys` trace of one GPU over 4 nodes with 64Ki tokens, about 30% of the time that ZeRO-3's compute waited in backward for all-gathers went to those that had queued behind a reduce-scatter.
 
-ZeRO-3's forward exposed a third more with 16Ki tokens per GPU than with 8Ki, almost all of it as compute slowed by the all-gathers rather than waiting for them: in nsys traces over 1 node the forward's all-gathers took 27ms in the comm alone, but ran for 59ms next to the compute with 8Ki tokens and 92ms with 16Ki, and the longer they ran next to it, the more compute they slowed.
+ZeRO-3's forward exposed 2.4 times as much with 64Ki tokens per GPU as with 32Ki over 1 node, and 4.4 times over 4 nodes. In an `nsys` trace over 1 B300 node with 64Ki tokens, about a third of what ZeRO-3 added to the compute stream's time over the whole step was extra idle time, and the rest compute kernels running longer. On B200, `nsys` traces over 1 node showed forward's all-gathers taking 27ms in the comm alone, but running for 59ms next to the compute with 8Ki tokens and 92ms with 16Ki: the longer they ran next to it, the more compute they slowed.
 
-Here is ZeRO-3 over 4 nodes with 8Ki tokens per GPU, with its defaults (bolded row) and with the settings the benchmark tried instead: a larger `stage3_prefetch_bucket_size`, a smaller `reduce_bucket_size`, which defaults to 5e8, and the reduce-scatters on a communicator of their own, which DeepSpeed doesn't offer and the benchmark was patched for, sorted by compute slowdown, ascending:
+Here is ZeRO-3 over 4 nodes with 32Ki tokens per GPU, with its defaults (bolded row) and with the settings the benchmark tried instead: a larger `stage3_prefetch_bucket_size`, a smaller `reduce_bucket_size`, which defaults to 5e8, and the reduce-scatters and all-gathers on separate communicators, which DeepSpeed doesn't offer and the benchmark was patched for. Each row is the one of its 3 or 5 runs with the median exposed comm over the step, sorted by compute slowdown, ascending:
 
-| `stage3_`<br>`prefetch_`<br>`bucket_size` | `reduce_`<br>`bucket_size` | reduce-<br>scatter<br>communicator | compute<br>slowdown | comm<br>alone | exposed<br>comm |
-| ----------------------------------------: | -------------------------: | :--------------------------------- | ------------------: | ------------: | --------------: |
-|                                     2.5e8 |                        5e8 | separate                           |               11.1% |      148.42ms |         43.28ms |
-|                                       5e7 |                        5e8 | separate                           |               11.6% |      150.25ms |         45.37ms |
-|                                       1e9 |                        5e8 | shared                             |               15.2% |      158.08ms |         59.23ms |
-|                                       1e8 |                        5e8 | shared                             |               15.3% |      160.01ms |         59.95ms |
-|                                       5e8 |                        5e8 | shared                             |               15.3% |      158.65ms |         59.68ms |
-|                                     2.5e8 |                        5e8 | shared                             |               15.4% |      158.91ms |         60.08ms |
-|                                   **5e7** |                    **5e8** | **shared**                         |           **17.1%** |  **160.78ms** |     **66.89ms** |
-|                                     2.5e8 |                      2.5e7 | shared                             |               23.2% |      192.87ms |         90.65ms |
-|                                     2.5e8 |                        1e8 | shared                             |               23.7% |      182.47ms |         92.65ms |
-|                                       5e7 |                        1e8 | shared                             |               24.5% |      187.77ms |         95.85ms |
-|                                       5e7 |                      2.5e7 | shared                             |               27.4% |      198.61ms |        107.03ms |
+| `stage3_`<br>`prefetch_`<br>`bucket_size` | `reduce_`<br>`bucket_size` | reduce-<br>scatter<br>communicator | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms |
+| ----------------------------------------: | -------------------------: | :--------------------------------- | ------------------: | ------------------: | --------------------: |
+|                                       1e9 |                        5e8 | shared                             |                2.6% |             99.43ms |               71.41ms |
+|                                       1e8 |                        5e8 | shared                             |                2.7% |            101.67ms |               74.77ms |
+|                                     2.5e8 |                        5e8 | shared                             |                2.8% |            101.27ms |               76.90ms |
+|                                   **5e7** |                    **5e8** | **shared**                         |            **2.8%** |        **102.23ms** |           **77.66ms** |
+|                                       5e8 |                        5e8 | shared                             |                2.9% |            100.84ms |               79.43ms |
+|                                       5e7 |                        1e8 | shared                             |                3.3% |            121.03ms |               92.05ms |
+|                                     2.5e8 |                        1e8 | shared                             |                3.3% |            119.45ms |               92.20ms |
+|                                     2.5e8 |                        5e8 | separate                           |                3.5% |             90.92ms |               97.32ms |
+|                                       5e7 |                        5e8 | separate                           |                3.8% |             92.79ms |              104.29ms |
+|                                     2.5e8 |                      2.5e7 | shared                             |                4.4% |            132.92ms |              120.24ms |
+|                                       5e7 |                      2.5e7 | shared                             |                4.5% |            134.90ms |              124.17ms |
 
-A larger prefetch bucket cut the exposed communication by only about 7ms, and smaller reduce buckets made it worse, as more, smaller reduce-scatters took longer in the comm alone. Only moving the reduce-scatters to a communicator of their own, so that the all-gathers no longer queued behind them, brought ZeRO-3 below `fsdp`'s 48.36ms.
+- With the shared communicator and the default reduce bucket, no larger prefetch bucket moved the median exposed communication outside the default's 5 runs, 68ms to 80ms. Smaller reduce buckets exposed more and lengthened the comm alone. None came near `fsdp`'s 40.94ms exposed.
+- At the same bucket sizes a separate communicator for the reduce-scatters shortened the comm alone by about 10ms but exposed 20ms to 27ms more, and forward alone exposed 16ms to 17ms more, though no reduce-scatters run there. In an `nsys` trace of one GPU with a 2.5e8 prefetch bucket, before backward's first reduce-scatter, the compute idled about as long but ran about 35ms longer, next to all-gathers that took twice as long in total. For `fsdp` a separate communicator made [no consistent difference](#fsdp2s-exposed-communication).
 
 ### Data-parallel patterns with gradient accumulation
 
@@ -272,33 +280,33 @@ With gradient accumulation each optimizer step runs several micro-batches, each 
 - `ds-zero3` and `fsdp` all-gather the parameters in every micro-batch's forward and backward, and reduce-scatter the gradients in every backward.
 - FSDP2 can skip some of that in all the micro-batches but the last: [`set_requires_gradient_sync(False)`](https://docs.pytorch.org/docs/stable/distributed.fsdp.fully_shard.html#torch.distributed.fsdp.FSDPModule.set_requires_gradient_sync), `fsdp`'s `requires_gradient_sync=0`, accumulates the gradients unsharded instead of reduce-scattering them, and [`set_reshard_after_backward(False)`](https://docs.pytorch.org/docs/stable/distributed.fsdp.fully_shard.html#torch.distributed.fsdp.FSDPModule.set_reshard_after_backward), `reshard_after_backward=0`, keeps the parameters gathered after backward, so the next forward doesn't all-gather them again. Backward still does, unless FSDP2 runs in ZeRO-2 mode as well: then it all-gathers the parameters only once per step.
 
-Here is each pattern's compute slowdown over 1 node with `gas=1` and `gas=8`, 8Ki tokens per GPU in each micro-batch, sorted by the compute slowdown with `gas=8`, ascending:
+Here is each pattern's compute slowdown over 1 node with `gas=1` and `gas=8`, 32Ki tokens per GPU in each micro-batch, sorted by the compute slowdown with `gas=8`, ascending:
 
 | pattern                                                                                | `gas=1` | `gas=8` |
 | :------------------------------------------------------------------------------------- | ------: | ------: |
-| `fsdp` (ZeRO-2 mode) with<br>`requires_gradient_sync=0`,<br>`reshard_after_backward=0` |    6.4% |    0.6% |
-| `ddp`                                                                                  |    7.0% |    0.9% |
-| `ds-zero1` with `overlap_comm=1`                                                       |   10.5% |    1.1% |
-| `fsdp` with<br>`requires_gradient_sync=0`,<br>`reshard_after_backward=0`               |    8.6% |    3.7% |
-| `ds-zero2` with `overlap_comm=1`                                                       |   10.5% |    5.1% |
-| `fsdp`                                                                                 |    8.9% |    8.6% |
-| `ds-zero3`                                                                             |   10.7% |   10.5% |
+| `fsdp` (ZeRO-2 mode) with<br>`requires_gradient_sync=0`,<br>`reshard_after_backward=0` |    0.8% |    0.0% |
+| `ds-zero1` with `overlap_comm=1`                                                       |    1.4% |    0.0% |
+| `ddp`                                                                                  |    1.9% |    0.1% |
+| `fsdp` with<br>`requires_gradient_sync=0`,<br>`reshard_after_backward=0`               |    1.0% |    0.3% |
+| `ds-zero2` with `overlap_comm=1`                                                       |    1.3% |    0.6% |
+| `fsdp`                                                                                 |    1.0% |    0.8% |
+| `ds-zero3`                                                                             |    2.2% |    2.1% |
 
 And over 4 nodes, sorted the same way. With `gas=1` the FSDP2 settings for accumulation change nothing, so the first `fsdp` row's `gas=1` cell comes from the `fsdp` (ZeRO-2 mode) row above, and the second's from `fsdp`:
 
 | pattern                                                                                | `gas=1` | `gas=8` |
 | :------------------------------------------------------------------------------------- | ------: | ------: |
-| `fsdp` (ZeRO-2 mode) with<br>`requires_gradient_sync=0`,<br>`reshard_after_backward=0` |    8.4% |    0.9% |
-| `ddp`                                                                                  |   16.1% |    1.8% |
-| `ds-zero1` with `overlap_comm=1`                                                       |   18.4% |    2.1% |
-| `fsdp` with<br>`requires_gradient_sync=0`,<br>`reshard_after_backward=0`               |   12.3% |    4.6% |
-| `ds-zero2` with `overlap_comm=1`                                                       |   18.7% |    7.1% |
-| `fsdp`                                                                                 |   12.3% |   11.8% |
-| `ds-zero3`                                                                             |   17.1% |   16.4% |
+| `fsdp` (ZeRO-2 mode) with<br>`requires_gradient_sync=0`,<br>`reshard_after_backward=0` |    1.2% |    0.0% |
+| `ds-zero1` with `overlap_comm=1`                                                       |    1.4% |    0.1% |
+| `fsdp` with<br>`requires_gradient_sync=0`,<br>`reshard_after_backward=0`               |    1.5% |    0.5% |
+| `ds-zero2` with `overlap_comm=1`                                                       |    1.5% |    0.7% |
+| `ddp`                                                                                  |    3.5% |    0.7% |
+| `fsdp`                                                                                 |    1.5% |    1.2% |
+| `ds-zero3`                                                                             |    2.8% |    2.3% |
 
-The patterns that communicate once per step, `ddp`, `ds-zero1` and `fsdp` (ZeRO-2 mode) with both accumulation settings at 0, exposed about as much with `gas=8` as with `gas=1`, so with 8.3 times the compute alone their compute slowdown fell to about a tenth. `fsdp` and `ds-zero3` communicate in every micro-batch, so their communication grew with the compute, and their compute slowdown hardly changed. `ds-zero2` and `fsdp` with the 2 accumulation settings at 0 but not in ZeRO-2 mode landed in between, as each still repeats part of its communication in every micro-batch: `ds-zero2` its gradient all-reduces, and that `fsdp` row its all-gathers in backward.
+The patterns that communicate once per step, `ddp`, `ds-zero1` and `fsdp` (ZeRO-2 mode) with both accumulation settings at 0, exposed no more with `gas=8` than with `gas=1`, except `ddp` over 4 nodes, which exposed 1.6 times as much, so with about 8 times the compute alone their compute slowdown fell to 0.7% or less. `fsdp` and `ds-zero3` communicate in every micro-batch, so their communication grew with the compute, and their compute slowdown hardly changed. `ds-zero2`, and `fsdp` with the 2 accumulation settings at 0 but not in ZeRO-2 mode, still repeat part of their communication in every micro-batch: `ds-zero2` its gradient all-reduces, and that `fsdp` row its all-gathers in backward.
 
-So gradient accumulation reverses how `ds-zero1` and `ds-zero2` compare with the default `fsdp`: with `gas=1` `fsdp` added less than both, and with `gas=8` more. FSDP2 in ZeRO-2 mode with both accumulation settings at 0 added the least either way, by trading memory for communication: the gradients accumulate unsharded, and the parameters stay gathered from the first forward to the last backward.
+So over 1 node gradient accumulation reverses how `ds-zero1` and `ds-zero2` compare with the default `fsdp`: with `gas=1` `fsdp` added less than both, and with `gas=8` more. FSDP2 in ZeRO-2 mode with both accumulation settings at 0 added the least either way, by trading memory for communication: the gradients accumulate unsharded, and the parameters stay gathered from the first forward to the last backward.
 
 ## Other parallelism patterns
 
@@ -368,7 +376,7 @@ Here are the `sp-ulysses` and `cp-rsa` steps for the same sequences, split into 
 
 `cp-rsa` exposed less communication, but its steps took 15% to 41% longer than those of `sp-ulysses`, as the benchmark's ring attention computes each layer's attention in 8 smaller blocks, one per ring step, which ran at 781 to 878 TFLOPS, against about 1000 for the single attention call of `sp-ulysses`.
 
-`cp-rsa` splits the sequence rather than the heads, so with `cp=32` its ring of 32 GPUs crosses the nodes. Here it is on the 4 8x B200 nodes of [Data-parallel patterns measured across nodes](#data-parallel-patterns-measured-across-nodes), with 32 layers of Llama-3.1-8B, against `cp=8` over 1 node, sorted by compute slowdown, ascending:
+`cp-rsa` splits the sequence rather than the heads, so with `cp=32` its ring of 32 GPUs crosses the nodes. Here it is on 4 8x B200 nodes, with NVLink within each node and 8 400Gbps [EFA](README.md#efa) NICs per node between them (`torch=2.14.0+cu130`, `nccl=2.30.7`), with 32 layers of Llama-3.1-8B, against `cp=8` over 1 node, sorted by compute slowdown, ascending:
 
 | pattern  | degrees | nodes | tokens | sequence<br>length | CUDA<br>graphs | compute<br>slowdown | comm<br>alone<br>ms | exposed<br>comm<br>ms | comm<br>cost |
 | :------- | :------ | ----: | -----: | -----------------: | :------------- | ------------------: | ------------------: | --------------------: | -----------: |
@@ -681,7 +689,7 @@ By their compute alone the steps took about 2.86s with 32Ki tokens and 7.86s wit
 
 So on this node, over NVLink, try `--cta-policy zero` with `--sym-mem` when a collective that NCCL runs on many SMs, like `all_to_all`, runs next to compute-bound kernels for much of their time, with payloads from 256MiB up: it frees the SMs for the compute, while the collective's busbw may rise or fall. With smaller payloads the matmuls gain too, but the collectives lose more busbw, as the copy engines are slower to start. In a whole step the gain can be smaller, larger, or come from elsewhere than the SMs, as `fsdp` and `ds-zero3` show, so measure the step itself with `comm-compute-overlap-bench.py`'s patterns. None of this was measured across nodes.
 
-Whichever limit and policy a communicator gets, NCCL applies them to every collective for the whole run, and picks the CTAs under them from the collective's size and the topology, without knowing what compute runs next to it. But the best split of the SMs between communication and compute changes with the workload - the same 8-CTA limit made DDP's step slower with 8Ki tokens per GPU and faster with 16Ki in [DDP's exposed communication](#ddps-exposed-communication) - so a configuration that adapts to the workload is likely to do better than any fixed one, in training and in inference alike.
+Whichever limit and policy a communicator gets, NCCL applies them to every collective for the whole run, and picks the CTAs under them from the collective's size and the topology, without knowing what compute runs next to it. But the best split of the SMs between communication and compute changes with the workload - the same 8-CTA limit made DDP's step faster with 32Ki tokens per GPU and slower with 64Ki in [DDP's exposed communication](#ddps-exposed-communication) - so a configuration that adapts to the workload is likely to do better than any fixed one, in training and in inference alike.
 
 A few systems already adapt the split between communication and compute for their own fused kernels:
 

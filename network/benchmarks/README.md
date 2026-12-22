@@ -582,7 +582,7 @@ nsys traces of the other patterns of [Other parallelism patterns](../exposed-com
 
 The patterns follow DeepSpeed's, PyTorch's, Megatron-LM's and Transformer Engine's code as of 2026-10, which in places differs from the papers below, e.g. FSDP2 shards each parameter on its own, rather than the flat buffer of a layer's parameters that the FSDP paper describes.
 
-For what the patterns measured on one and on 4 8x B200 nodes, and the `contention` pattern under each CTA policy, see [Exposed Communication by Parallelism Pattern](../exposed-communication.md).
+For what the patterns measured on one and on 4 nodes, and the `contention` pattern under each CTA policy, see [Exposed Communication by Parallelism Pattern](../exposed-communication.md).
 
 Further reading:
 
