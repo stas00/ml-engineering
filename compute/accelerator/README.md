@@ -685,20 +685,65 @@ tbps = 2 * n / statistics.median(times) / 1e12  # read + write
 print(f"{tbps:.2f}TBps")
 ```
 
-PyTorch runs this copy as a `cudaMemcpyAsync`, and its results matched nvbandwidth's copy-engine copy within 1%:
+PyTorch runs this copy as a `cudaMemcpyAsync`, and its results matched nvbandwidth's copy-engine copy within 1%.
 
-| Accelerator     | Published<br>(TBps) | Theoretical<br>(TBps) | Read only<br>(TBps) | Copy,<br>nvbandwidth<br>(TBps) | Copy,<br>PyTorch<br>(TBps) | nvbandwidth copy /<br>theoretical |
-| :-------------- | ------------------: | --------------------: | ------------------: | -----------------------------: | -------------------------: | --------------------------------: |
-| NVIDIA H200 SXM |                 4.8 |                  4.81 |                4.71 |                           4.24 |                       4.25 |                               88% |
-| NVIDIA B200 SXM |                 7.7 |                  7.67 |                7.49 |                           6.66 |                       6.62 |                               87% |
-| NVIDIA B300 SXM |                 7.7 |                  7.67 |                7.36 |                           6.61 |                       6.57 |                               86% |
+[STREAM](https://www.cs.virginia.edu/stream/) is the classic memory bandwidth benchmark for CPUs, and [BabelStream](https://github.com/UoB-HPC/BabelStream) implements its kernels for GPUs. The figure usually quoted is Triad, `a[i] = b[i] + q * c[i]` for a scalar `q`: it reads two arrays and writes one, so it counts three times the array size. BabelStream's CUDA code comes in two variants. For Triad, `cuda` gives each thread one element, and `cuda-tuned` has each thread load 4 elements of each input before computing:
+
+```bash
+git clone https://github.com/UoB-HPC/BabelStream && cd BabelStream
+cmake -B build -DMODEL=cuda-tuned -DCUDA_ARCH=sm_100 -DCMAKE_CUDA_COMPILER=$(which nvcc)  # sm_90 H200, sm_100 B200, sm_103 B300
+cmake --build build
+./build/cuda-tuned-stream --float --arraysize $((2**30)) --terabytes
+```
+
+`--float --arraysize $((2**30))` gives three 4GiB fp32 arrays (the default is fp64). For the stock variant, use `-B build-cuda -DMODEL=cuda` and run `./build-cuda/cuda-stream`. BabelStream prints its fastest run; the table gives the median run, up to 0.4% lower.
+
+The results per GPU, with BabelStream's Triad in both variants:
+
+| Accelerator     | Published<br>(TBps) | Theoretical<br>(TBps) | Read only<br>(TBps) | Copy,<br>nvbandwidth<br>(TBps) | Copy,<br>PyTorch<br>(TBps) | nvbandwidth copy /<br>theoretical | Triad,<br>`cuda`<br>(TBps) | Triad,<br>`cuda-tuned`<br>(TBps) |
+| :-------------- | ------------------: | --------------------: | ------------------: | -----------------------------: | -------------------------: | --------------------------------: | -------------------------: | -------------------------------: |
+| NVIDIA H200 SXM |                 4.8 |                  4.81 |                4.71 |                           4.24 |                       4.25 |                               88% |                       2.98 |                             4.38 |
+| NVIDIA B200 SXM |                 7.7 |                  7.67 |                7.49 |                           6.66 |                       6.62 |                               87% |                          – |                                – |
+| NVIDIA B300 SXM |                 7.7 |                  7.67 |                7.36 |                           6.61 |                       6.57 |                               86% |                       3.60 |                             7.08 |
 
 - Published: NVIDIA's [H200 page](https://www.nvidia.com/en-us/data-center/h200/) and the [Blackwell technical brief](https://resources.nvidia.com/en-us-blackwell-architecture) (Table 3). NVIDIA's [Inside NVIDIA Blackwell Ultra](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/) (Table 2) lists a maximum of 8 for Blackwell and Blackwell Ultra without naming a system: the [GB200 and GB300 figure](#how-to-calculate-theoretical-memory-bandwidth), and close to the 8.18 of a full 8192-bit bus.
-- H200: an 8-GPU node at a 700W power limit, torch 2.9.1. B200: an 8-GPU node at 1000W, torch 2.9.1. B300: 2 GPUs of a B300 SXM6 AC node at 1100W, torch 2.14.0. With PyTorch, each GPU alone and all GPUs at once agreed within 0.3%.
+- H200: an 8-GPU node at a 700W power limit, torch 2.9.1. B200: an 8-GPU node at 1000W, torch 2.9.1. B300 SXM6 AC at 1100W, torch 2.14.0: nvbandwidth and PyTorch on 2 GPUs, BabelStream on 8. With PyTorch's copy and BabelStream's Triad, each GPU alone and all GPUs at once agreed within 0.3%.
+- B200's Triad isn't shown: its memory is the same as B300's.
 
 The theoretical figures come from [the formula above](#how-to-calculate-theoretical-memory-bandwidth), with the memory clock and bus width NVML reports. The B200 and the B300 both run at 3996MHz on a 7680-bit bus, as in the worked example above. The H200 runs at 3201MHz on a 6016-bit bus, not the 6144 bits of six full 1024-bit stacks: `3201*10**6 * 752 * 2 / 10**12 = 4.814`.
 
-In these runs, reading alone came within about 2-4% of the theoretical figure, and a copy-engine copy about 10 percentage points below that. To judge a memory-bound kernel, compare it with the measured figure for its access pattern rather than with the spec.
+In these runs, reading alone came within about 2-4% of the theoretical figure, and a copy-engine copy about 10 percentage points below reading alone. To judge a memory-bound kernel, compare it with the measured figure for its access pattern rather than with the spec.
+
+On B300, the tuned kernel gets about twice the stock kernel's Triad bandwidth from the same operation.
+
+Triad in bf16, as PyTorch runs it: `alpha` does the multiply inside `torch.add`, so no temporary `q * c` is written and read back:
+
+```python
+import statistics
+import torch
+n = 2 * 2**30  # 4GiB of bf16 per tensor, 12GiB for all three
+b = torch.rand(n, dtype=torch.bfloat16, device="cuda")
+c = torch.rand_like(b)
+a = torch.empty_like(b)
+q = 0.4
+for _ in range(5):  # warmup
+    torch.add(b, c, alpha=q, out=a)
+start = torch.cuda.Event(enable_timing=True)
+end = torch.cuda.Event(enable_timing=True)
+times = []
+for _ in range(100):
+    start.record(); torch.add(b, c, alpha=q, out=a); end.record(); end.synchronize()
+    times.append(start.elapsed_time(end) / 1e3)
+tbps = 3 * a.nbytes / statistics.median(times) / 1e12  # 2 reads + 1 write
+print(f"{tbps:.2f}TBps")
+```
+
+| Accelerator     | Triad, bf16,<br>PyTorch<br>(TBps) |
+| :-------------- | --------------------------------: |
+| NVIDIA H200 SXM |                              4.38 |
+| NVIDIA B300 SXM |                              7.02 |
+
+PyTorch's bf16 Triad comes within 1% of BabelStream's `cuda-tuned` fp32 Triad.
 
 
 ### Caches
