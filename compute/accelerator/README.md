@@ -539,7 +539,7 @@ However, these B200 figures - the 192GiB physical capacity, the eight-stack layo
 
 - The NVIDIA Management Library (NVML) reports a 7680-bit memory bus on both B200 and B300, 15/16 of the 8192 bits that eight full 1024-bit HBM3e stacks would give; the matching fraction doesn't establish a common cause or the physical stack count.
 - B300's 288GB and 270GB figures have the same 15/16 ratio (`288*15/16 = 270`), but even its layout isn't settled: NVIDIA's [Inside NVIDIA Blackwell Ultra](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/) lists its HBM as "Eight 12-Hi stacks", while the same post's correction note says it was updated "to show the proper 12 HBM stacks instead of 8".
-- If GB200 also has 192GiB physical, its 186GB per GPU would mean 1/32 held back, not 1/16, so the share isn't the same on every system.
+- If GB200 and GB300 also have 192 and 288GiB physical, their 186 and 279GB per GPU would mean 1/32 held back, not 1/16, so the share isn't the same on every system.
 
 What the GPUs report:
 
@@ -558,6 +558,7 @@ Here are the memory specs for the recent high end accelerators (some aren't GA y
 | :-------------------- | -------------: | :---- | --------------------------: |
 | AMD MI355X            |            288 | HBM3e |                        8.00 |
 | AMD MI350X            |            288 | HBM3e |                        8.00 |
+| NVIDIA GB300 SXM      |            279 | HBM3e |                        8.00 |
 | NVIDIA B300 SXM       |            270 | HBM3e |                        7.70 |
 | AMD MI325X            |            256 | HBM3e |                        6.00 |
 | AMD MI300X            |            192 | HBM3  |                        5.30 |
@@ -581,7 +582,7 @@ Here are the memory specs for the recent high end accelerators (some aren't GA y
 | Google TPU v4         |             32 | HBM2  |                        1.20 |
 | Google TPU v5e        |             16 | HBM2  |                        0.82 |
 
-NVIDIA's B200, B300 and GB200 rows are its per-GPU platform figures, which the 192-versus-180 explanation above suggests are net of reserved memory. The TPU v5p row is net too: Google lists 95GiB usable out of 96GiB physical. The other rows are the vendors' headline capacities.
+NVIDIA's B200, B300, GB200 and GB300 rows are its per-GPU platform figures, which the 192-versus-180 explanation above suggests are net of reserved memory. The TPU v5p row is net too: Google lists 95GiB usable out of 96GiB physical. The other rows are the vendors' headline capacities.
 
 **Announced, availability not confirmed:**
 
@@ -605,7 +606,7 @@ Notes:
 
 #### How to calculate theoretical memory bandwidth
 
-The `Peak Bandwidth` figures above aren't measured - like the [theoretical TFLOPS](#how-to-calculate-theoretical-tflops) they fall out of three numbers:
+The `Peak Bandwidth` figures above aren't measured. Like the [theoretical TFLOPS](#how-to-calculate-theoretical-tflops), they're calculated from three numbers:
 
 ```
 bandwidth (bytes/sec) = memory clock (Hz) * bus width (bytes) * 2
@@ -630,6 +631,19 @@ print(f"{p.name}: {p.memory_clock_rate/1e6:.3f}GHz x {p.memory_bus_width}-bit bu
 ```
 
 PyTorch 2.14 has `memory_clock_rate` (the peak memory clock, in kHz) and `memory_bus_width` (in bits); 2.9.1 doesn't. On an older PyTorch, NVML gives the same two numbers through `pynvml`: `nvmlDeviceGetMaxClockInfo(handle, NVML_CLOCK_MEM)` in MHz and `nvmlDeviceGetMemoryBusWidth(handle)` in bits.
+
+Blackwell's per-GPU memory specs in 8-GPU HGX servers (B200, B300) and Grace Blackwell systems (GB200, GB300):
+
+| Accelerator      | Memory<br>(GB) | Bus width<br>(bits) | Published<br>(TBps) | Theoretical<br>(TBps) |
+| :--------------- | -------------: | ------------------: | ------------------: | --------------------: |
+| NVIDIA B200 SXM  |            180 |                7680 |                 7.7 |                  7.67 |
+| NVIDIA B300 SXM  |            270 |                7680 |                 7.7 |                  7.67 |
+| NVIDIA GB200 SXM |            186 |                7936 |                 8.0 |                  7.93 |
+| NVIDIA GB300 SXM |            279 |                7936 |                 8.0 |                  7.93 |
+
+- All four have a 3996MHz peak memory clock.
+- 7680 bits is 30/32 of the 8192 bits that eight full stacks would give (the 15/16 above), and 7936 bits is 31/32. NVIDIA's capacities split the same way: 180 and 270GB are 30/32 of the 192 and 288GB it gives as the maximum, 186 and 279GB are 31/32.
+- Sources: bus widths from [Dissecting NVIDIA Blackwell](https://arxiv.org/abs/2612.19167) (Table 1) and, for B200 and B300, NVML; clocks and theoretical bandwidths from OpenXLA's device specs ([B200](https://github.com/openxla/xla/blob/a52c5db8f927/xla/backends/gpu/target_config/specs/b200.txtpb), [B300](https://github.com/openxla/xla/blob/a52c5db8f927/xla/backends/gpu/target_config/specs/b300.txtpb), [GB200](https://github.com/openxla/xla/blob/a52c5db8f927/xla/backends/gpu/target_config/specs/gb200.txtpb), [GB300](https://github.com/openxla/xla/blob/a52c5db8f927/xla/backends/gpu/target_config/specs/gb300.txtpb)); memory and published bandwidth from NVIDIA's [Blackwell](https://dam-cdn.nvd.orangelogic.com/AssetLink/y441155802qub41q118b2852i557jem5.pdf) and [Blackwell Ultra](https://dam-cdn.nvd.orangelogic.com/AssetLink/1k0p832eq8r5ca0u5383ie5o4tp3bst1.pdf) datasheets.
 
 Two things to watch:
 
@@ -679,7 +693,7 @@ PyTorch runs this copy as a `cudaMemcpyAsync`, and its results matched nvbandwid
 | NVIDIA B200 SXM |                 7.7 |                  7.67 |                7.49 |                           6.66 |                       6.62 |                               87% |
 | NVIDIA B300 SXM |                 7.7 |                  7.67 |                7.36 |                           6.61 |                       6.57 |                               86% |
 
-- Published: NVIDIA's [H200 page](https://www.nvidia.com/en-us/data-center/h200/) and the [Blackwell technical brief](https://resources.nvidia.com/en-us-blackwell-architecture) (Table 3). NVIDIA's [Inside NVIDIA Blackwell Ultra](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/) (Table 2) gives 8 for both B200 and B300, close to the 8.18 that a full 8192-bit bus would give; NVIDIA doesn't say where its 8 comes from.
+- Published: NVIDIA's [H200 page](https://www.nvidia.com/en-us/data-center/h200/) and the [Blackwell technical brief](https://resources.nvidia.com/en-us-blackwell-architecture) (Table 3). NVIDIA's [Inside NVIDIA Blackwell Ultra](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/) (Table 2) lists a maximum of 8 for Blackwell and Blackwell Ultra without naming a system: the [GB200 and GB300 figure](#how-to-calculate-theoretical-memory-bandwidth), and close to the 8.18 of a full 8192-bit bus.
 - H200: an 8-GPU node at a 700W power limit, torch 2.9.1. B200: an 8-GPU node at 1000W, torch 2.9.1. B300: 2 GPUs of a B300 SXM6 AC node at 1100W, torch 2.14.0. With PyTorch, each GPU alone and all GPUs at once agreed within 0.3%.
 
 The theoretical figures come from [the formula above](#how-to-calculate-theoretical-memory-bandwidth), with the memory clock and bus width NVML reports. The B200 and the B300 both run at 3996MHz on a 7680-bit bus, as in the worked example above. The H200 runs at 3201MHz on a 6016-bit bus, not the 6144 bits of six full 1024-bit stacks: `3201*10**6 * 752 * 2 / 10**12 = 4.814`.
