@@ -284,9 +284,47 @@ Not yet available:
 
 Regional:
 
-  * Huawei Ascend - real scale, but China-only in practice, and the specs are only on Huawei's Chinese pages
+  * Huawei Ascend - real scale, but almost all of it in China, and the specs are only on Huawei's Chinese pages - see [Chinese accelerators](#chinese-accelerators)
 
 Beware that "announced" is not "available" - the [Accelerators](../compute/accelerator/README.md#tflops-comparison-table) tables are split in two for exactly this reason, `Generally available` first and `Announced, availability not confirmed` after it. For the full list and the numbers see [Accelerators](../compute/accelerator).
+
+
+#### Chinese accelerators
+
+US export controls keep the best US-designed accelerators out of China, so China is building its own - future competition for the US vendors.
+
+- Share of AI accelerators shipped in China:
+  * 2025 (~4M units): NVIDIA 55%, Huawei 20% ([IDC](https://finance.eastmoney.com/a/202604153705694422.html))
+  * 1H-2026: NVIDIA 34%, Huawei 28% ([IDC](https://www.livemint.com/technology/nvidias-china-ai-chip-share-falls-as-huawei-closes-gap-report-finds-11791858728043.html))
+
+- Vendors:
+  * the top 5 in 1H-2026, in order: Huawei Ascend, Alibaba T-Head, Cambricon, Baidu Kunlunxin, Hygon ([IDC](https://www.livemint.com/technology/nvidias-china-ai-chip-share-falls-as-huawei-closes-gap-report-finds-11791858728043.html))
+  * others: Moore Threads, MetaX, Biren, Iluvatar CoreX, Enflame
+
+- Slower chips, so more of them:
+  * Ascend 910C - less BF16 than a B200, [no native FP8](https://arxiv.org/abs/2506.12708)
+  * Huawei CloudMatrix384 - 384 910Cs in 16 racks: [1.7x the BF16 of a GB200 NVL72 at ~4x the power](https://www.tomshardware.com/tech-industry/artificial-intelligence/huaweis-new-ai-cloudmatrix-cluster-beats-nvidias-gb200-by-brute-force-uses-4x-the-power)
+  * power is less of a constraint in China than in the West ([SemiAnalysis](https://newsletter.semianalysis.com/p/huawei-ai-cloudmatrix-384-chinas-answer-to-nvidia-gb200-nvl72))
+  * Alibaba and Baidu sell similar "supernodes"
+
+- Supply is the bottleneck:
+  * no EUV - each step past 7nm-class [costs more and yields less](https://www.tomshardware.com/tech-industry/semiconductors/china-can-make-advanced-chips-without-euv-but-the-bill-keeps-growing-duv-multiple-patterning-means-bigger-dies-lower-yields-and-longer-manufacturing-times)
+  * HBM - US-restricted since 2024-12, and China's own HBM3e is [just ramping, at low yields](https://www.tomshardware.com/tech-industry/semiconductors/the-state-of-chinas-memory-industry-in-2026-cxmt-and-ymtc-are-booming-but-hbm-remains-a-headache)
+  * Huawei [reportedly warned](https://wccftech.com/huawei-ascend-ai-accelerator-rollout-lpddr5-hbm2-supply-crunch/) that upcoming chips may ship with HBM2 or LPDDR5 - check the memory of what you buy or rent
+
+- Software - no CUDA:
+  * own stacks: Huawei CANN, Moore Threads MUSA, MetaX MACA
+  * Ascend has [PyTorch](https://github.com/Ascend/pytorch) and [vLLM](https://github.com/vllm-project/vllm-ascend) plugins
+  * still young - in 2025 DeepSeek [reportedly](https://www.tomshardware.com/tech-industry/artificial-intelligence/huawei-led-team-claims-it-post-trained-deepseeks-1-6-trillion-parameter-models-on-ascend-910c-chips) couldn't finish training R2 on Ascend and went back to NVIDIA
+
+- Training on them:
+  * Huawei's 135B dense Pangu Ultra - 8,192 Ascend chips at >52% MFU ([paper](https://arxiv.org/abs/2504.07866))
+  * DeepSeek V4.1-Flash, 2026-12 update - [trained on NVIDIA GPUs and Ascend 950DTs](https://www.tomshardware.com/tech-industry/artificial-intelligence/deepseek-trained-its-newest-v4-1-flash-on-huaweis-ascend-950dt-alongside-nvidia-gpus-in-its-own-tests-the-model-now-writes-ascend-kernels-that-run-about-3-57x-faster-than-its-predecessor), split not disclosed
+  * still, frontier training "still depends heavily on NVIDIA chips and the CUDA ecosystem" - Counterpoint ([Yahoo Finance](https://finance.yahoo.com/technology/ai/articles/exclusive-chinas-ai-chips-2-043004294.html))
+
+- Outside China:
+  * Huawei Cloud [rents Ascend 950 clusters abroad](https://www.theregister.com/off-prem/2026/12/02/huawei-cloud-starts-renting-its-flagship-gpu-clusters-to-the-world/5313893) since late 2026, but its inference hardware reaches only a few countries, "in very small quantities"
+  * the US warns that using Ascend 910B/910C/910D anywhere without its authorization [risks violating its export controls](https://www.bis.gov/media/documents/general-prohibition-10-guidance-may-13-2025.pdf)
 
 
 #### Accelerator Interoperability
