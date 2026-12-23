@@ -257,10 +257,8 @@ What the runs in the table show:
 DCGM and `nvidia-smi` report only the clock at the moment of each read, which reads high when the GPU sets its own clock at the power limit, while Nsight Systems reports the counted clock that TFU needs. So to measure TFU on a node, run Nsight Systems on it while the training runs. The command below samples every GPU of the node, 10,000 times a second by default, for as long as `sleep 300` runs, so the training program isn't started under `nsys` or changed:
 
 ```bash
-nsys profile -t none --gpu-metrics-devices=all \
-    -o tfu-$(hostname) sleep 300
-nsys export --type sqlite -o tfu-$(hostname).sqlite \
-    tfu-$(hostname).nsys-rep
+nsys profile -t none --gpu-metrics-devices=all -o tfu-$(hostname) sleep 300
+nsys export --type sqlite -o tfu-$(hostname).sqlite tfu-$(hostname).nsys-rep
 ```
 
 Sampling GPU metrics needs admin rights, or a driver loaded with `NVreg_RestrictProfilingToAdminUsers=0`. NVIDIA's [Nsight Systems User Guide](https://docs.nvidia.com/nsight-systems/UserGuide/index.html) says it can't share the counters with DCGM. On the H200 used here `dcgmi dmon` and the capture did run together, but if either fails to start, run `dcgmi profile --pause` before the capture and `dcgmi profile --resume` after it; meanwhile DCGM's profiling fields read blank on the whole node.
@@ -627,6 +625,166 @@ Reference: [PyTorch 2.14 release blog](https://pytorch.org/blog/pytorch-2-14-rel
 As the model allocates and frees tensors, the GPU memory could fragment. That is there could be enough free memory to allocate, say, 1GiB of contiguous memory, but it could be available in 100s of small segments spread out through the memory and thus even though the memory is available it can't be used unless very small allocations are made.
 
 Environment variable `PYTORCH_ALLOC_CONF` comes to help and allows you to replace the default memory allocation mechanisms with more efficient ones. For more information see [Memory management](https://docs.pytorch.org/docs/stable/notes/cuda.html#memory-management). I found `PYTORCH_ALLOC_CONF=expandable_segments:True` to be extremely helpful when the code performs a lot of tensor reshaping, which would normally massively fragment the GPU memory.
+
+
+### Host memory allocator: glibc, jemalloc and TCMalloc
+
+[Memory fragmentation](#memory-fragmentation) above is about PyTorch's caching allocator for accelerator memory, and [pinned CPU memory](#pinned-cpu-memory-is-rounded-up-to-a-power-of-2) below about its caching allocator for pinned CPU memory. Most other host memory - CPU tensors that aren't pinned, numpy arrays, the temporary buffers of the `DataLoader` workers - comes from the C library's allocator, which on x86-64 Linux is glibc's `malloc` unless you replace it. The exception is the shared memory through which the `DataLoader` workers pass each batch to the main process: it doesn't come from `malloc`.
+
+The [PyTorch tuning guide](https://docs.pytorch.org/tutorials/recipes/recipes/tuning_guide.html#switch-memory-allocator) suggests replacing glibc's `malloc` with one of two allocators:
+
+1. jemalloc: built for fragmentation avoidance and many threads allocating at once.
+2. TCMalloc: keeps freed memory in caches, so a later allocation can avoid a system call. The guide links Google's TCMalloc; Ubuntu packages the older gperftools TCMalloc.
+
+#### Installing and preloading jemalloc
+
+On Ubuntu install jemalloc with:
+
+```bash
+sudo apt install libjemalloc2
+```
+
+`LD_PRELOAD` loads a library ahead of all others, so its `malloc` and `free` replace glibc's in the process, in the `DataLoader` workers it forks, and in the ranks a launcher starts with the same environment.
+
+Thus preload jemalloc when launching the training, here with the x86-64 library path:
+
+```bash
+LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2 python train.py
+```
+
+A wrong path doesn't stop the training: the dynamic loader prints `ERROR: ld.so: object ... cannot be preloaded ... ignored.` and the training runs on glibc's `malloc`. To check the path before launching, preload it into `grep`, which then lists jemalloc's lines in its own memory map, or none if it didn't load:
+
+```bash
+LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2 grep jemalloc /proc/self/maps
+```
+jemalloc gradually returns freed memory to the operating system, at a pace set by `dirty_decay_ms` (10 seconds by default) and `muzzy_decay_ms`. Touching returned memory again can cost a page fault per page. Setting both to -1 turns the returning off, which can grow the resident memory. The tables below call this setting "jemalloc, decay off":
+
+```bash
+LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2 MALLOC_CONF=dirty_decay_ms:-1,muzzy_decay_ms:-1 python train.py
+```
+
+#### Installing and preloading gperftools TCMalloc
+
+On Ubuntu 24.04 install gperftools TCMalloc with:
+
+```bash
+sudo apt install libtcmalloc-minimal4t64
+```
+
+On Ubuntu 22.04 the package is `libtcmalloc-minimal4`.
+
+`LD_PRELOAD` loads a library ahead of all others, so its `malloc` and `free` replace glibc's in the process, in the `DataLoader` workers it forks, and in the ranks a launcher starts with the same environment.
+
+Thus preload TCMalloc when launching the training, here with the x86-64 library path:
+
+```bash
+LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.so.4 python train.py
+```
+
+#### Building Google's TCMalloc
+
+Google's TCMalloc has no Ubuntu package. [Bazelisk](https://github.com/bazelbuild/bazelisk) can build it into a shared library to preload, here at the commit tested below, from the directory you launch the training from:
+
+```bash
+git clone https://github.com/google/tcmalloc
+cd tcmalloc && git checkout e3ad930 && mkdir preload
+cat > preload/BUILD.bazel <<'EOF'
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+cc_binary(
+    name = "libtcmalloc_google.so",
+    linkshared = True,
+    deps = ["//tcmalloc"],
+)
+EOF
+bazelisk build -c opt //preload:libtcmalloc_google.so
+cd ..
+LD_PRELOAD=$PWD/tcmalloc/bazel-bin/preload/libtcmalloc_google.so python train.py
+```
+
+Google's TCMalloc keeps a cache per logical CPU only if it can register the kernel's restartable sequences (rseq) itself. glibc 2.35 and newer registers them first, so TCMalloc falls back to per-thread caches unless `GLIBC_TUNABLES=glibc.pthread.rseq=0` leaves rseq to it ([tcmalloc issue 144](https://github.com/google/tcmalloc/issues/144)). The tables below use the default, per-thread mode.
+
+#### Benchmark setup
+
+Three benchmarks were each run under glibc, jemalloc, jemalloc with decay off, gperftools TCMalloc and Google TCMalloc:
+
+1. `DataLoader`, no GPU: 12 workers. Each worker decompresses a synthetic image to 2.1MB, crops it to 768x768, flips every other one and converts it to float32. 64 images make a batch, and the main process sums each batch. 200 batches.
+2. Eager GPU work on 1 GPU, with many small ops. Each run is the median of 3 timed passes after a warmup:
+   - decode: a model of Llama-3.1-8B's shape with random weights, bf16, batch 1. After a 128-token prompt, 256 tokens are decoded one at a time with a key-value (KV) cache; only the decoding is timed. Reported in ms per token.
+   - tiny ops: forward and backward of 4 elementwise ops and a sum on 1024-element tensors, 20,000 iterations. Reported in µs per iteration.
+3. Training step with the optimizer offloaded to the CPU: DeepSpeed ZeRO-2 with `offload_optimizer` on the CPU (pinned), a model of Llama-3.1-8B's shape with random weights, bf16, activation checkpointing, 1 sequence of 32Ki tokens per GPU, 8 GPUs, one process (rank) per GPU, `OMP_NUM_THREADS=12` per rank.
+
+The benchmarks: [loader-bench.py](benchmarks/host-allocator/loader-bench.py), [launch-bench.py](benchmarks/host-allocator/launch-bench.py) for both eager GPU runs, and [offload-bench.py](benchmarks/host-allocator/offload-bench.py).
+
+The benchmarks ran on two x86_64 CPU types, Intel Xeon Platinum 8488C and 8559C. Both nodes ran Ubuntu 24.04 with glibc 2.39, jemalloc 5.3.0, gperftools TCMalloc 2.15 and Google TCMalloc at commit `e3ad930`.
+
+Every allocator ran 3 times per benchmark, 6 times for the training step on the Xeon 8559C, with the allocators interleaved.
+
+The two nodes also have different GPUs, so compare the allocators within one row only. The allocator columns show the median of the runs. Each "vs glibc" column, computed before rounding, shows how much better (+) or worse (-) the allocator did than glibc, whether the metric is better higher (images/sec) or lower (time, memory, page faults).
+
+#### `DataLoader` results
+
+In this table:
+
+- images/sec: over the last 190 of the 200 batches, worker shutdown included.
+- workers' kernel CPU: the time the CPU spent in the kernel on behalf of the 12 workers, summed over the whole run, warmup included; it includes handling the page faults.
+- workers' page faults: the 12 workers' page faults, summed over the whole run.
+- peak worker memory: the highest peak resident memory of any worker.
+
+| Metric                         | CPU        | glibc | jemalloc | vs<br>glibc | jemalloc,<br>decay off | vs<br>glibc | gperftools<br>TCMalloc | vs<br>glibc | Google<br>TCMalloc | vs<br>glibc |
+| :----------------------------- | :--------- | ----: | -------: | ----------: | ---------------------: | ----------: | ---------------------: | ----------: | -----------------: | ----------: |
+| images/sec                     | Xeon 8488C |   589 |      583 |       -1.0% |                    594 |       +0.8% |                    602 |       +2.2% |                592 |       +0.4% |
+|                                | Xeon 8559C |   574 |      563 |       -2.0% |                    595 |       +3.6% |                    594 |       +3.5% |                602 |       +4.7% |
+| workers' kernel CPU, secs      | Xeon 8488C |  56.3 |     59.7 |       -6.2% |                   42.2 |      +24.9% |                   41.5 |      +26.3% |               41.3 |      +26.6% |
+|                                | Xeon 8559C |  64.6 |     66.8 |       -3.4% |                   49.1 |      +24.1% |                   49.0 |      +24.1% |               49.3 |      +23.7% |
+| workers' page faults, millions | Xeon 8488C |  29.5 |     33.0 |      -12.1% |                   26.4 |      +10.4% |                   25.2 |      +14.4% |               24.7 |      +16.2% |
+|                                | Xeon 8559C |  29.4 |     34.2 |      -16.3% |                   26.4 |      +10.3% |                   26.2 |      +10.9% |               25.6 |      +13.0% |
+| peak worker memory, MiB        | Xeon 8488C |  1687 |     1688 |       -0.1% |                   1698 |       -0.7% |                   1692 |       -0.3% |               1710 |       -1.4% |
+|                                | Xeon 8559C |  1694 |     1700 |       -0.4% |                   1704 |       -0.6% |                   1700 |       -0.4% |               1714 |       -1.2% |
+
+Notes:
+
+- jemalloc with decay off and either TCMalloc are clearly better than glibc here, and plain jemalloc is worse.
+- The same three cut the workers' page faults from a median of 29.4-29.5 million under glibc to 24.7-26.4 million. Plain jemalloc raised them to 33.0-34.2 million.
+- Only gperftools TCMalloc's images/sec beat every glibc run on both CPU types.
+- Peak worker memory differed by under 1.5% across allocators.
+
+#### Eager GPU work results
+
+| Metric                 | CPU        | glibc | jemalloc | vs<br>glibc | jemalloc,<br>decay off | vs<br>glibc | gperftools<br>TCMalloc | vs<br>glibc | Google<br>TCMalloc | vs<br>glibc |
+| :--------------------- | :--------- | ----: | -------: | ----------: | ---------------------: | ----------: | ---------------------: | ----------: | -----------------: | ----------: |
+| decode, ms/token       | Xeon 8488C | 17.84 |    17.52 |       +1.8% |                  17.28 |       +3.2% |                  17.38 |       +2.6% |              17.10 |       +4.2% |
+|                        | Xeon 8559C | 17.54 |    17.11 |       +2.5% |                  17.07 |       +2.7% |                  17.04 |       +2.8% |              17.43 |       +0.6% |
+| tiny ops, µs/iteration | Xeon 8488C | 138.5 |    133.3 |       +3.8% |                  134.0 |       +3.2% |                  135.1 |       +2.4% |              139.0 |       -0.4% |
+|                        | Xeon 8559C | 135.2 |    129.3 |       +4.3% |                  127.9 |       +5.4% |                  130.8 |       +3.2% |              136.3 |       -0.8% |
+
+Notes:
+
+- jemalloc, with or without decay, and gperftools TCMalloc are faster than glibc on both CPU types; Google TCMalloc is not consistently faster.
+
+#### Offloaded-optimizer training step results
+
+In this table, the step time is each rank's median over steps 11-20, and the host memory each rank's peak resident memory, both the largest of the 8 ranks.
+
+| Metric                    | CPU        | glibc | jemalloc | vs<br>glibc | jemalloc,<br>decay off | vs<br>glibc | gperftools<br>TCMalloc | vs<br>glibc | Google<br>TCMalloc | vs<br>glibc |
+| :------------------------ | :--------- | ----: | -------: | ----------: | ---------------------: | ----------: | ---------------------: | ----------: | -----------------: | ----------: |
+| step, ms                  | Xeon 8488C |  8407 |     8285 |       +1.4% |                   8389 |       +0.2% |                   8186 |       +2.6% |               8299 |       +1.3% |
+|                           | Xeon 8559C |  4807 |     4734 |       +1.5% |                   4868 |       -1.3% |                   4848 |       -0.8% |               4682 |       +2.6% |
+| host memory per rank, GiB | Xeon 8488C |  20.5 |     20.4 |       +0.4% |                   22.3 |       -8.8% |                   20.8 |       -1.4% |               21.3 |       -3.9% |
+|                           | Xeon 8559C |  21.1 |     20.9 |       +1.0% |                   22.9 |       -8.4% |                   22.4 |       -6.2% |               21.7 |       -2.8% |
+
+Notes:
+
+- The step time hardly depends on the allocator: glibc's own runs varied by 1.5% on the Xeon 8488C and by 12% on the Xeon 8559C.
+- Google TCMalloc crashed or hung in some runs on both CPU types, in both its per-thread and per-CPU modes; no other allocator did.
+
+#### Summary of findings
+
+1. The most consistent effect: jemalloc with decay off and both TCMallocs cut the `DataLoader` workers' kernel CPU time by a quarter. Their images/sec gains were smaller, 0.4-4.7%.
+2. The eager GPU benchmarks ran up to 5.4% faster with jemalloc and with gperftools TCMalloc.
+3. The offloaded-optimizer step time stayed within 3% of glibc's, and jemalloc with decay off took 8-9% more host memory per rank.
+
+As everywhere else in this book, benchmark your own use case: it should be easy to set an environment variable and see if you get better performance.
+
 
 
 ### Pinned CPU memory is rounded up to a power of 2
