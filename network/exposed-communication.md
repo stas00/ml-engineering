@@ -560,9 +560,13 @@ The bubble was the same across the nodes as over 1 node: 2.6% to 3.1% with `pp=2
 
 ## Trading collective speed for compute: CTA policy
 
-NCCL's [CTA policy](README.md#cta-policy) sets how many SMs a collective takes from the compute running next to it: `default` as many as give the collective its best speed, `efficiency` the fewest that still give it a decent one, and `zero` none for `all_gather` and `all_to_all`, which it runs on the copy engines, the GPU's direct memory access (DMA) engines, when given symmetric memory. torch-dist-bench and comm-compute-overlap-bench set it with `--cta-policy`, and run the collectives on symmetric memory with `--sym-mem`. Here is what each policy cost the collectives and the compute on an 8x B200 node.
+NCCL's [CTA policy](README.md#cta-policy) sets how many SMs a collective takes from the compute running next to it: `default` as many as give the collective its best speed, `efficiency` the fewest that still give it a decent one, and `zero` none for `all_gather` and `all_to_all`, which NCCL runs on the copy engines, the GPU's direct memory access (DMA) engines, when given [symmetric memory](README.md#symmetric-memory). [torch-dist-bench](benchmarks/README.md#torch-dist-bench) and comm-compute-overlap-bench set it with `--cta-policy`, and run the collectives on symmetric memory with `--sym-mem`. Here is what each policy cost the collectives and the compute on an 8x B300 node.
 
-On this node, over NVLink, try `--cta-policy zero` with `--sym-mem` when compute-bound kernels, such as matmuls, spend much of their time next to a collective that NCCL runs on many SMs, like `all_to_all`, with payloads from 256MiB up: it frees the SMs for the compute, while the collective's busbw may rise or fall. `efficiency` matched `default` for both the collectives and the compute. In a whole step the gain can be smaller, larger, or come from elsewhere than the SMs, as the training steps at the end of this section show, so measure the step itself.
+On this node, over NVLink:
+
+- try `--cta-policy zero` with `--sym-mem` when compute-bound kernels, such as matmuls, spend much of their time next to a collective that NCCL runs on many SMs, like `all_to_all`, with payloads from 256MiB up: the compute gets the SMs back, and the collective gets more [busbw](README.md#glossary-and-concepts) next to it
+- `efficiency` matched `default`, for the collectives and the compute alike
+- in whole training steps `zero` didn't cut the exposed communication, but `--sym-mem` did, so measure the step itself
 
 On that node (`torch=2.14.0+cu130`, `nccl=2.30.7`), in an nsys trace of a 256MiB `all_gather` with `--sym-mem`, `--cta-policy zero` replaced its 3-SM kernel with peer-to-peer memory copies. Here is the busbw that torch-dist-bench measured for each collective alone with `--sym-mem` under each CTA policy, sorted by payload, ascending:
 
@@ -570,53 +574,58 @@ On that node (`torch=2.14.0+cu130`, `nccl=2.30.7`), in an nsys trace of a 256MiB
 
 | payload |  `default` | `efficiency` |     `zero` |
 | ------: | ---------: | -----------: | ---------: |
-|    1MiB |  59.09GBps |    58.94GBps |  13.25GBps |
-|   16MiB | 390.40GBps |   389.40GBps | 150.25GBps |
-|  256MiB | 602.75GBps |   602.70GBps | 522.47GBps |
-|  512MiB | 620.47GBps |   618.71GBps | 623.62GBps |
-|    1GiB | 680.27GBps |   683.46GBps | 681.25GBps |
-|   16GiB | 748.45GBps |   748.80GBps | 748.45GBps |
+|    1MiB |  60.45GBps |    60.57GBps |  12.83GBps |
+|   16MiB | 389.68GBps |   389.25GBps | 147.48GBps |
+|  256MiB | 602.90GBps |   602.91GBps | 520.57GBps |
+|  512MiB | 616.75GBps |   621.07GBps | 623.65GBps |
+|    1GiB | 682.10GBps |   681.93GBps | 683.65GBps |
+|   16GiB | 748.35GBps |   748.33GBps | 748.54GBps |
 
 `all_to_all`:
 
 | payload |  `default` | `efficiency` |     `zero` |
 | ------: | ---------: | -----------: | ---------: |
-|    1MiB |  38.85GBps |    38.82GBps |  13.11GBps |
-|   16MiB | 327.04GBps |   326.23GBps | 150.19GBps |
-|  256MiB | 583.22GBps |   583.58GBps | 517.33GBps |
-|  512MiB | 588.99GBps |   589.17GBps | 612.96GBps |
-|    1GiB | 643.84GBps |   643.88GBps | 679.22GBps |
-|   16GiB | 659.13GBps |   659.16GBps | 748.82GBps |
+|    1MiB |  38.87GBps |    38.94GBps |  12.91GBps |
+|   16MiB | 325.57GBps |   326.19GBps | 146.69GBps |
+|  256MiB | 598.25GBps |   598.36GBps | 521.11GBps |
+|  512MiB | 603.53GBps |   602.47GBps | 611.97GBps |
+|    1GiB | 655.36GBps |   658.72GBps | 683.22GBps |
+|   16GiB | 664.21GBps |   664.42GBps | 748.11GBps |
 
-The copy engines are slower to start, about 70µs against 12µs to 17µs on SMs, so up to 256MiB both collectives lost busbw under `zero`. With `--sym-mem` alone NCCL moves `all_gather` to the copy engines from 320MiB up, which is why from 512MiB up its `default` and `zero` columns match, while `all_to_all` stays on 32 SMs unless `zero` is given, and from 512MiB up it ran faster on the copy engines. `efficiency` changed nothing on this node: every collective stayed within the run-to-run noise of `default`, and kept its SMs.
+- Even the smallest calls took about 72µs on the copy engines, against 12µs to 17µs on SMs, so up to 256MiB both collectives lost busbw under `zero`.
+- With `--sym-mem` alone NCCL moves `all_gather` to the copy engines from 320MiB up, so from 1GiB up its `default` and `zero` columns match.
+- `all_to_all` stays on 32 SMs unless `zero` is given, and from 512MiB up it ran faster on the copy engines.
+- `efficiency` stayed within 0.7% of `default`.
 
 torch-dist-bench times the collectives alone, so it doesn't show how much faster the compute runs with the SMs that a policy frees. The `contention` pattern of [comm-compute-overlap-bench.py](benchmarks/README.md#comm-compute-overlap-bench) does: with its `calls=auto` setting it queues one collective after another on one stream for about 20ms, next to about 20ms of bf16 8192x8192x8192 matmuls on another stream, and times each by itself and both together, e.g. with `--pattern contention --sym-mem --cta-policy zero --set collective=all_to_all,kernel=matmul,calls=auto`. Under `zero` the host couldn't queue collectives of 64MiB or less as fast as the copy engines ran them, so the 16MiB and 64MiB rows come from trials of 5ms and 10ms, set with `kernel_ms`, under every policy.
 
-Here is how much longer the matmuls took next to each collective than by themselves, with `--sym-mem`, under each CTA policy, each the mean of 2 runs unless the cell gives a range, sorted by payload, ascending:
+Here is how much longer the matmuls took next to each collective than by themselves, with `--sym-mem`, under each CTA policy, each the median of 2 to 6 runs, sorted by payload, ascending:
 
 `all_to_all`:
 
 | payload | `default` | `efficiency` | `zero` |
 | ------: | --------: | -----------: | -----: |
-|   16MiB |  0.6-8.0% |     7.4-8.2% |   0.3% |
-|   64MiB |  3.7-8.2% |     4.2-8.5% |   0.6% |
-|  256MiB |     10.3% |        10.3% |   2.1% |
-|  512MiB |     13.6% |        13.7% |   4.6% |
-|    1GiB |     17.8% |        17.7% |   5.3% |
-|    4GiB |     20.1% |        20.2% |   7.4% |
+|   16MiB |      0.8% |         0.9% |   2.0% |
+|   64MiB |      3.0% |         3.0% |   3.8% |
+|  256MiB |      9.6% |         9.6% |   5.0% |
+|  512MiB |     11.5% |        11.6% |   5.4% |
+|    1GiB |     15.7% |        15.8% |   5.6% |
+|    4GiB |     19.3% |        19.5% |   5.9% |
 
 `all_gather`:
 
 | payload | `default` | `efficiency` | `zero` |
 | ------: | --------: | -----------: | -----: |
-|   16MiB |      2.8% |         2.8% |   0.2% |
-|   64MiB |      0.5% |         0.5% |   0.6% |
-|  256MiB |      4.3% |         4.4% |   2.2% |
-|  512MiB |      4.4% |         4.4% |   4.5% |
-|    1GiB |      5.4% |         5.5% |   5.4% |
-|    4GiB |      7.3% |         7.7% |   7.5% |
+|   16MiB |      1.8% |         1.8% |   1.7% |
+|   64MiB |      0.5% |         0.5% |   3.7% |
+|  256MiB |      3.5% |         3.5% |   5.0% |
+|  512MiB |      5.4% |         5.4% |   5.4% |
+|    1GiB |      5.5% |         5.8% |   5.6% |
+|    4GiB |      6.0% |         5.9% |   5.7% |
 
-The ranges are over 6 runs of each, which differed for reasons these runs don't show. From 256MiB up, `zero` cut the matmuls' slowdown next to `all_to_all` by two thirds or more, by moving it off its 32 SMs, but not to nothing: from 512MiB up the matmuls took 4.4% to 7.7% longer next to either collective on the copy engines, the more the larger the collective, for reasons these runs don't show either.
+- From 256MiB up, `zero` cut the matmuls' slowdown next to `all_to_all` by about half or more, by moving `all_to_all` off its 32 SMs.
+- Next to either collective on the copy engines the matmuls still took 5.4% to 6.0% longer from 512MiB up.
+- With smaller payloads the copy engines slowed the matmuls more than the SMs did: up to 64MiB next to `all_to_all`, and from 64MiB to 256MiB next to `all_gather`, for reasons these runs don't show.
 
 Here is the busbw of each collective while it overlapped with the matmuls, in the same runs, sorted by payload, ascending:
 
@@ -624,70 +633,79 @@ Here is the busbw of each collective while it overlapped with the matmuls, in th
 
 | payload |  `default` | `efficiency` |     `zero` |
 | ------: | ---------: | -----------: | ---------: |
-|   16MiB | 173.79GBps |   170.33GBps | 117.83GBps |
-|   64MiB | 271.78GBps |   271.23GBps | 252.10GBps |
-|  256MiB | 386.93GBps |   386.60GBps | 366.10GBps |
-|  512MiB | 424.55GBps |   420.64GBps | 439.43GBps |
-|    1GiB | 504.36GBps |   507.51GBps | 462.32GBps |
-|    4GiB | 562.58GBps |   560.85GBps | 526.93GBps |
+|   16MiB | 173.12GBps |   173.20GBps | 216.88GBps |
+|   64MiB | 274.77GBps |   274.78GBps | 421.27GBps |
+|  256MiB | 385.27GBps |   385.46GBps | 572.10GBps |
+|  512MiB | 403.38GBps |   402.86GBps | 606.54GBps |
+|    1GiB | 478.89GBps |   479.03GBps | 627.69GBps |
+|    4GiB | 592.46GBps |   593.01GBps | 648.23GBps |
 
 `all_gather`:
 
 | payload |  `default` | `efficiency` |     `zero` |
 | ------: | ---------: | -----------: | ---------: |
-|   16MiB | 208.26GBps |   208.82GBps | 119.25GBps |
-|   64MiB | 298.18GBps |   297.49GBps | 254.21GBps |
-|  256MiB | 386.92GBps |   386.63GBps | 366.20GBps |
-|  512MiB | 442.73GBps |   442.65GBps | 438.02GBps |
-|    1GiB | 465.99GBps |   467.63GBps | 463.10GBps |
-|    4GiB | 507.47GBps |   538.69GBps | 535.20GBps |
+|   16MiB | 205.05GBps |   204.00GBps | 212.94GBps |
+|   64MiB | 295.90GBps |   295.74GBps | 419.80GBps |
+|  256MiB | 383.13GBps |   379.43GBps | 573.10GBps |
+|  512MiB | 608.14GBps |   608.21GBps | 607.18GBps |
+|    1GiB | 630.66GBps |   631.55GBps | 625.80GBps |
+|    4GiB | 648.98GBps |   648.42GBps | 647.78GBps |
 
-The collectives paid for leaving the SMs to the matmuls: `zero` cost both of them busbw up to 256MiB, the most at 16MiB, where the copy engines' slower start dominates, and `all_to_all` also from 1GiB up. The 4GiB `all_gather` varied by up to 23GBps over 5 runs of each policy, so the gap between its `default` cell and the other two is noise.
+- `zero` raised the collectives' busbw next to the matmuls: `all_to_all`'s at every payload, `all_gather`'s up to 256MiB, above which `all_gather` is on the copy engines under every policy.
+- At 16MiB and 256MiB the `zero` cells top torch-dist-bench's busbw for the collectives alone: the pattern queues more calls back to back, and measured more busbw than torch-dist-bench with the collectives alone too.
 
-Here is how much longer a memory-bound kernel, the bf16 elementwise copy of 1GiB that the pattern runs with `kernel=copy`, took next to each collective than by itself, sorted by payload, ascending:
+Here is how much longer a memory-bound kernel, the bf16 elementwise copy of 1GiB that the pattern runs with `kernel=copy`, took next to each collective than by itself, each the median of 2 runs, sorted by payload, ascending:
 
 `all_to_all`:
 
 | payload | `default` | `efficiency` | `zero` |
 | ------: | --------: | -----------: | -----: |
-|   16MiB |      2.1% |         2.3% |   0.7% |
-|   64MiB |      6.8% |         6.7% |   1.9% |
-|  256MiB |     13.5% |        14.3% |   6.7% |
-|  512MiB |     18.2% |        18.2% |  10.2% |
-|    1GiB |     20.2% |        20.2% |  14.6% |
-|    4GiB |     21.7% |        21.7% |  20.5% |
+|   16MiB |      2.2% |         2.2% |   5.8% |
+|   64MiB |      7.0% |         7.1% |  13.5% |
+|  256MiB |     13.3% |        13.3% |  18.1% |
+|  512MiB |     20.4% |        20.4% |  19.2% |
+|    1GiB |     21.7% |        21.7% |  20.0% |
+|    4GiB |     23.1% |        23.1% |  20.8% |
 
 `all_gather`:
 
 | payload | `default` | `efficiency` | `zero` |
 | ------: | --------: | -----------: | -----: |
-|   16MiB |      0.8% |         0.8% |   0.7% |
-|   64MiB |      3.1% |         3.0% |   1.8% |
-|  256MiB |     10.2% |        10.2% |   7.0% |
-|  512MiB |     10.8% |        10.8% |  10.8% |
-|    1GiB |     14.6% |        14.6% |  14.6% |
-|    4GiB |     20.9% |        21.4% |  20.6% |
+|   16MiB |      0.8% |         0.8% |   4.8% |
+|   64MiB |      3.0% |         3.0% |  13.3% |
+|  256MiB |     10.6% |        10.6% |  18.1% |
+|  512MiB |     19.2% |        19.2% |  19.2% |
+|    1GiB |     20.0% |        19.9% |  20.0% |
+|    4GiB |     20.8% |        20.8% |  20.8% |
 
-Next to the copy `zero` helped less than next to the matmuls, as the copy engines need the same memory bandwidth as the copy. `efficiency` matched `default` throughout, as it did for the collectives alone.
+- Next to the copy, `zero` slowed it more than the SMs did up to 256MiB; above that it helped a little next to `all_to_all`, and not at all next to `all_gather`, which was already on the copy engines.
+- `efficiency` matched `default`, as it did for the collectives alone.
 
-With the pattern's default of `calls=1`, a single collective next to 20ms of matmuls, the matmuls took as long as by themselves up to 128MiB under every policy, and at most 5.8% longer at 4GiB.
+With the pattern's default of `calls=1`, a single collective next to 20ms of matmuls, the matmuls took at most 0.5% longer than by themselves up to 512MiB under every policy, and at most 4.5% longer at 4GiB.
 
-In whole training steps, with 32 layers of Llama-3.1-8B and activation checkpointing, here is the communication each step exposed under each CTA policy, with and without `--sym-mem`. The `ds-zero3` rows with `default` and `zero` under `--sym-mem` are the mean of 3 runs, with their range in brackets; the other rows are 1 run each:
+In whole training steps, with 32 layers of Llama-3.1-8B and activation checkpointing, here is the communication each step exposed under each CTA policy with `--sym-mem`, and under `default` without it. The `ds-zero3` rows with `default` and `zero` under `--sym-mem` are the median of 3 runs; the other rows are 1 run each:
 
 | pattern | `--sym-mem` | CTA policy | 32Ki tokens per GPU | 64Ki tokens per GPU |
 | :--- | :--- | :--- | ---: | ---: |
-| `fsdp` | no | `default` | 29.23ms | 37.07ms |
-| `fsdp` | yes | `default` | 29.37ms | 25.84ms |
-| `fsdp` | yes | `efficiency` | 22.19ms | 17.33ms |
-| `fsdp` | yes | `zero` | 18.57ms | 14.63ms |
-| `ds-zero3` | no | `default` | 61.42ms | 209.39ms |
-| `ds-zero3` | yes | `default` | 14.82ms (14.47-15.02) | 31.70ms (26.16-36.93) |
-| `ds-zero3` | yes | `efficiency` | 20.05ms | 23.74ms |
-| `ds-zero3` | yes | `zero` | 12.75ms (9.22-17.98) | 16.97ms (7.82-23.81) |
+| `fsdp` | no | `default` | 32.03ms | 40.83ms |
+| `fsdp` | yes | `default` | 14.02ms | 17.88ms |
+| `fsdp` | yes | `efficiency` | 16.83ms | 21.18ms |
+| `fsdp` | yes | `zero` | 19.53ms | 22.79ms |
+| `ds-zero3` | no | `default` | 64.42ms | 167.06ms |
+| `ds-zero3` | yes | `default` | 16.56ms | 15.01ms |
+| `ds-zero3` | yes | `efficiency` | 18.38ms | 29.89ms |
+| `ds-zero3` | yes | `zero` | 16.89ms | 15.61ms |
 
-By their compute alone the steps took about 2.86s with 32Ki tokens and 7.86s with 64Ki, so with `--sym-mem` no policy exposed more than 1.0% of a step. The policies differed by 2ms to 15ms, at most 0.4% of a step, which is about as much as `ds-zero3`'s exposed communication varied between its own runs of one policy, up to 16ms. What moved `ds-zero3` was `--sym-mem` itself, from 61ms to 15ms at 32Ki tokens and from 209ms to 32ms at 64Ki. `fsdp` gained from `--sym-mem` only at 64Ki tokens, from 37ms to 26ms.
+- By their compute alone the steps took about 2.70s with 32Ki tokens and 7.37s with 64Ki, so with `--sym-mem` no run exposed more than 0.8% of a step.
+- With `--sym-mem` the three policies spread over 2ms to 15ms per pattern and token count, less than the 28ms by which `ds-zero3`'s repeats of one policy varied.
+- These steps run `all_gather` and `reduce_scatter`, not `all_to_all`. What moved them was `--sym-mem`: under `default` it more than halved both patterns' exposed communication.
 
-So on this node, over NVLink, try `--cta-policy zero` with `--sym-mem` when a collective that NCCL runs on many SMs, like `all_to_all`, runs next to compute-bound kernels for much of their time, with payloads from 256MiB up: it frees the SMs for the compute, while the collective's busbw may rise or fall. With smaller payloads the matmuls gain too, but the collectives lose more busbw, as the copy engines are slower to start. In a whole step the gain can be smaller, larger, or come from elsewhere than the SMs, as `fsdp` and `ds-zero3` show, so measure the step itself with `comm-compute-overlap-bench.py`'s patterns. None of this was measured across nodes.
+So on this node, over NVLink:
+
+- try `--cta-policy zero` with `--sym-mem` when compute-bound kernels run next to a collective that NCCL runs on many SMs, like `all_to_all`, with payloads from 256MiB up: the compute gets the SMs back, and the collective gets more busbw
+- up to 256MiB the copy engines often slowed the matmuls more than the SMs did, and the memory-bound copy every time
+- in whole `fsdp` and `ds-zero3` steps `zero` didn't help, so measure the step itself with `comm-compute-overlap-bench.py`'s patterns
+- none of this was measured across nodes
 
 Whichever limit and policy a communicator gets, NCCL applies them to every collective for the whole run, and picks the CTAs under them from the collective's size and the topology, without knowing what compute runs next to it. But the best split of the SMs between communication and compute changes with the workload - the same 8-CTA limit made DDP's step faster with 32Ki tokens per GPU and slower with 64Ki in [DDP's exposed communication](#ddps-exposed-communication) - so a configuration that adapts to the workload is likely to do better than any fixed one, in training and in inference alike.
 

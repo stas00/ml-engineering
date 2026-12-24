@@ -394,7 +394,7 @@ To run the collectives on buffers registered as an NCCL symmetric memory window,
 
 #### CTA policy
 
-NCCL>=2.28 can change how many Cooperative Thread Arrays (CTAs), blocks of threads that each run on one SM, NCCL picks for each collective, with a communicator's CTA policy: `default`, `efficiency` or `zero` - see [CTA policy](../README.md#cta-policy) for what each one does, and [Trading collective speed for compute](../exposed-communication.md#trading-collective-speed-for-compute-cta-policy) for what it cost the collectives and the compute running alongside them on an 8x B200 node. This benchmark sets the policy of its process group with `--cta-policy`, and exits if the torch or the NCCL it runs with doesn't have it. `zero` runs `all_gather` and `all_to_all` on the copy engines only on symmetric memory, so add `--sym-mem` with it.
+NCCL>=2.28 can change how many Cooperative Thread Arrays (CTAs), blocks of threads that each run on one SM, NCCL picks for each collective, with a communicator's CTA policy: `default`, `efficiency` or `zero` - see [CTA policy](../README.md#cta-policy) for what each one does, and [Trading collective speed for compute](../exposed-communication.md#trading-collective-speed-for-compute-cta-policy) for what it cost the collectives and the compute running alongside them on an 8x B300 node. This benchmark sets the policy of its process group with `--cta-policy`, and exits if the torch or the NCCL it runs with doesn't have it. `zero` runs `all_gather` and `all_to_all` on the copy engines only on symmetric memory, so add `--sym-mem` with it.
 
 Add `--cta-policy efficiency` or `--cta-policy zero` to see what the policy costs the collectives themselves:
 

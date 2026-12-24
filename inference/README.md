@@ -687,9 +687,9 @@ Most inference frameworks obviously support NVIDIA CUDA. Many also support AMD R
 
 The main accelerator-specific software stacks are:
 
-- **Intel Gaudi (HPU)**: the [vllm-gaudi](https://github.com/vllm-project/vllm-gaudi) plugin (the older [HabanaAI/vllm-fork](https://github.com/HabanaAI/vllm-fork) is being retired), plus [Optimum for Intel Gaudi](https://github.com/huggingface/optimum-habana) for the HF `transformers`/`diffusers` ecosystem.
-- **AWS Trainium/Inferentia**: the [AWS Neuron SDK](https://github.com/aws-neuron/aws-neuron-sdk), which serves through standard vLLM APIs and [Optimum Neuron](https://github.com/huggingface/optimum-neuron).
-- **Google TPU**: [tpu-inference](https://github.com/vllm-project/tpu-inference) - the vLLM TPU plugin unifying JAX and PyTorch, and the successor to the now-archived [JetStream](https://github.com/AI-Hypercomputer/JetStream); [MaxText](https://github.com/AI-Hypercomputer/maxtext) is the JAX-native alternative.
+- **Intel Gaudi (HPU)**: the [vllm-gaudi](https://github.com/vllm-project/vllm-gaudi) plugin (the older [HabanaAI/vllm-fork](https://github.com/HabanaAI/vllm-fork) [reached end of life](https://docs.habana.ai/en/latest/Release_Notes/GAUDI_Release_Notes.html) in Gaudi software 1.24). HF's [Optimum for Intel Gaudi](https://github.com/huggingface/optimum-habana) is no longer officially supported since 2026-10-31.
+- **AWS Trainium/Inferentia**: the [AWS Neuron SDK](https://github.com/aws-neuron/aws-neuron-sdk) with the [vLLM Neuron](https://github.com/vllm-project/vllm-neuron) plugin for Trainium2 and Trainium3, and [Optimum Neuron](https://github.com/huggingface/optimum-neuron).
+- **Google TPU**: [vLLM TorchTPU](https://github.com/vllm-project/vllm-torchtpu) for PyTorch models and [vLLM JAX](https://github.com/vllm-project/vllm-jax) (successor to the now-archived [JetStream](https://github.com/AI-Hypercomputer/JetStream)) for JAX models; [MaxText](https://github.com/AI-Hypercomputer/maxtext) is the JAX-native alternative.
 - **Modular MAX**: [MAX](https://github.com/modular/modular) - a portable serving stack that also runs on CPUs and NVIDIA/AMD GPUs.
 - **Apple Silicon**: [MLX](https://github.com/ml-explore/mlx) / [mlx-lm](https://github.com/ml-explore/mlx-lm), plus llama.cpp's Metal backend.
 - **Tenstorrent**: [tt-metal](https://github.com/tenstorrent/tt-metal) and its vLLM integration.

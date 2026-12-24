@@ -157,18 +157,21 @@ Here is intra-node unidirectional theoretical all-to-all peak bandwidth cross-co
 
 | Interconnect     | Accelerator  | GBps   | Notes |
 | :--------------- | :----------- | -----: | :---- |
+| NVIDIA NVLink 6  | Rubin        | 1500.0 | 1     |
+| AWS NeuronLink 4 | Trainium3    | 1280.0 | 6     |
 | NVIDIA NVLink 5  | B200, B*     |  900.0 | 1     |
 | AWS NeuronLink 3 | Trainium2    |  640.0 | 2     |
-| Intel            | Gaudi3       |  600.0 |       |
 | Google ICI       | TPU7x        |  600.0 | 4     |
 | AMD XGMI         | MI355X       |  535.5 |       |
 | AMD XGMI         | MI350X       |  535.5 |       |
+| Intel            | Gaudi3       |  525.0 | 7     |
 | NVIDIA NVLink 4  | H100, H*     |  450.0 | 1     |
 | AMD XGMI         | MI325X       |  448.0 |       |
 | AMD XGMI         | MI300X       |  448.0 |       |
 | AMD XGMI         | MI250X       |  350.0 |       |
 | NVIDIA NVLink 3  | A100         |  300.0 | 1     |
-| Intel            | Gaudi2       |  300.0 |       |
+| Intel            | Gaudi2       |  262.5 | 7     |
+| PCIe 6           |              |  121.0 | 3     |
 | PCIe 5           |              |   63.0 |       |
 | PCIe 4           |              |   31.0 |       |
 
@@ -177,16 +180,16 @@ Here is intra-node unidirectional theoretical all-to-all peak bandwidth cross-co
 | Interconnect     | Accelerator  | GBps   | Notes |
 | :--------------- | :----------- | -----: | :---- |
 | Huawei UB Link   | Ascend 950DT |  840.0 | 5     |
-| NVIDIA NVLink 6  | Rubin        | 1500.0 | 1     |
-| PCIe 6           |              |  121.0 | 3     |
 
 Notes:
 
 1. NVSwitch operates at the same speed as NVLink of that generation. See [NVSwitch](#nvswitch).
 2. AWS publishes `NeuronLink-v3 ... 1.28 TB/sec bandwidth per chip` for Trainium2 without declaring directionality, so it's halved here per the directionality note below. AWS doesn't publish a per-link rate or a link count, so Trainium2 can't be placed in the [peer-to-peer table](#peer-to-peer-bandwidth) below.
-3. PCIe 6 is listed under `Announced, availability not confirmed` because no shipping accelerator attaches at Gen6 as of 2026-07-31 - current parts are Gen5 x16 (NVIDIA H200 SXM lists `PCIe Gen5`, AMD MI350X/MI355X list `PCIe 5.0 x16`), so 63GBps remains today's ceiling for accelerator-to-accelerator PCIe traffic. Gen6 already ships on the NIC side - NVIDIA markets ConnectX-8 as bringing "PCIe Gen6 connectivity in a single device", which is what lets one adapter feed 800Gbps.
-4. Google publishes a "Bidirectional inter-chip interconnect (ICI) bandwidth per chip (GBps)" of 1200 for TPU7x, halved here per the note above. Peer-to-peer is the per-axis figure, "bi-directional bandwidth of 200 GBps per axis" - and 6 neighbors in the 3D torus at 200 each is exactly the 1200 total, so the two figures corroborate. `GA` is `?` because Google documents TPU7x fully without stating an availability stage. See [TPU7x](https://docs.cloud.google.com/tpu/docs/tpu7x).
+3. NVIDIA's Blackwell, Blackwell Ultra and Rubin GPUs support PCIe Gen6 x16, per its [Blackwell Ultra](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/) and [Rubin GPU](https://developer.nvidia.com/blog/inside-nvidia-rubin-gpu-architecture-powering-the-era-of-agentic-ai/) blogs, but a GPU attached to a Gen5 CPU or switch runs at Gen5, as in [DGX B200](https://docs.nvidia.com/dgx/dgxb200-user-guide/introduction-to-dgxb200.html). H200 and AMD MI350X/MI355X are Gen5 x16.
+4. Google publishes a "Bidirectional inter-chip interconnect (ICI) bandwidth per chip (GBps)" of 1200 for TPU7x, halved here per the note above. Peer-to-peer is the per-link figure, "200 GBps of bidirectional bandwidth" for each of 6 links - exactly the 1200 total, so the two figures corroborate. See [TPU7x](https://docs.cloud.google.com/tpu/docs/tpu7x).
 5. Huawei publishes a per-cabinet total interconnect bandwidth of up to 64 x 1.68TBps bidirectional for the Atlas 950 SuperPoD - 1.68TBps bidirectional per accelerator, halved here. Only the Chinese pages carry it; the English ones state no per-NPU figure. Peer-to-peer is unknown, so there is no row in the [peer-to-peer table](#peer-to-peer-bandwidth). `GA` is `?` because Huawei publishes no availability for Ascend 950DT anywhere reachable - its own English site serves a plain downloader only a navigation shell, in which `950DT` does not appear at all. China-only distribution is not the reason: once availability is confirmed the row belongs with the available hardware, annotated as China-only. See [UB Link](#ub-link-unifiedbus).
+6. AWS publishes `NeuronLink-v4 ... 2.56 TB/sec bandwidth per device` for Trainium3, and its [Trn3 architecture page](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/platforms/arch/neuron-hardware/trn3-arch.html) says "All NeuronLink-v4 bandwidth numbers on this page are the sum of both directions", so it's halved here. It's the peak summed over all of a chip's links, not a collective's throughput.
+7. Intel gives each Gaudi 3 a scale-up bandwidth of "21*200Gbps = 21*25 GB/s = 525 GB/s unidirectional bandwidth", and each Gaudi 2 21 x 100Gbps = 262.5GBps, in its [network configuration guide](https://docs.habana.ai/en/latest/Management_and_Monitoring/Network_Configuration/index.html). Each pair of cards gets 3 of the 21 links, which gives the [peer-to-peer table](#peer-to-peer-bandwidth)'s 75.0 and 37.5.
 
 General notes:
 
@@ -203,30 +206,25 @@ Here is the intra-node unidirectional theoretical peer-to-peer peak bandwidth cr
 
 | Interconnect    | Accelerator | GBps   |
 | :-------------- | :---------- | -----: |
+| NVIDIA NVLink 6 | Rubin       | 1500.0 |
 | NVIDIA NVLink 5 | B200, B*    |  900.0 |
-| Intel           | Gaudi3      |  600.0 |
 | NVIDIA NVLink 4 | H100, H*    |  450.0 |
 | NVIDIA NVLink 3 | A100        |  300.0 |
-| Intel           | Gaudi2      |  300.0 |
+| PCIe 6          |             |  121.0 |
 | Google ICI      | TPU7x       |  100.0 |
 | AMD XGMI        | MI355X      |   76.5 |
 | AMD XGMI        | MI350X      |   76.5 |
+| Intel           | Gaudi3      |   75.0 |
 | AMD XGMI        | MI325X      |   64.0 |
 | AMD XGMI        | MI300X      |   64.0 |
 | PCIe 5          |             |   63.0 |
 | AMD XGMI        | MI250X      |   50.0 |
+| Intel           | Gaudi2      |   37.5 |
 | PCIe 4          |             |   31.0 |
-
-**Announced, availability not confirmed:**
-
-| Interconnect    | Accelerator | GBps   |
-| :-------------- | :---------- | -----: |
-| NVIDIA NVLink 6 | Rubin       | 1500.0 |
-| PCIe 6          |             |  121.0 |
 
 note: PCIe carries the same number in both tables, but for the opposite reason to NVLink. NVLink matches because NVSwitch lets a single pair light up every link - you get the whole fabric either way. PCIe matches because an accelerator has just one x16 host link, so that link is the ceiling whether it talks to one peer or to seven. And unlike NVLink or Infinity Fabric, where every pair has the same fabric path, the PCIe number depends on where the two devices sit - under the same switch, across the root complex, or across CPU sockets are all different paths (`nvidia-smi topo -m` tells you which). So treat the PCIe rows as a best case for a well-placed pair, not as a figure that holds for any two devices in the node.
 
-note: the PCIe rows assume an x16 attachment, which is what current accelerators use - NVIDIA H200 SXM lists `PCIe Gen5` at 128GBps duplex, AMD MI350X/MI355X list `PCIe 5.0 x16`, and A100 is Gen4 x16. If a part is attached at x8, halve the figure. Note also that as of 2026-07-31 no shipping accelerator attaches at Gen6 - so 63GBps is today's real ceiling for accelerator-to-accelerator PCIe traffic, and the PCIe 6 row is there for the platforms that will. Gen6 *is* already shipping elsewhere in the node: NVIDIA markets ConnectX-8 as bringing "PCIe Gen6 connectivity in a single device", which is what lets one adapter feed 800Gbps (100GBps) since Gen5 x16 tops out at 63GBps.
+note: the PCIe rows assume an x16 link; halve them for x8. Which generation each accelerator supports is in note 3 of the [all-to-all table](#all-to-all-bandwidth); A100 is Gen4. To see what a GPU negotiated, run the `nvidia-smi` query under [PCIe](#pcie) while it's busy, as an idle GPU can report a lower generation. PCIe 5 x16 tops out at 63GBps, too slow for an 800Gbps (100GBps) NIC such as ConnectX-8.
 
 When peer-to-peer bandwidth is much lower than all-to-all it means that if you don't use all of the accelerators on the node by the same application, you will end up with a much lower bandwidth and your application will have a performance impact if the accelerators have to communicate between each others.
 
@@ -305,22 +303,17 @@ Effective payload rate of intra-node GPU-to-GPU communication hardware:
 | NVLink 3     |                         6.25 |     4 |    12 |                300 |              600 | A100              |
 | NVLink 4     |                        12.50 |     2 |    18 |                450 |              900 | H100, H200, GH200 |
 | NVLink 5     |                        25.00 |     2 |    18 |                900 |             1800 | B200, B\*, GB\*   |
+| NVLink 6     |                            ? |     ? |    36 |               1500 |             3000 | Rubin             |
 
-**Announced, availability not confirmed:**
-
-| Interconnect | Lane/<br>Direction<br>(GBps) | Lanes | Links | Uni-dir.<br>(GBps) | Duplex<br>(GBps) | GPU               |
-| :----------- | ---------------------------: | ----: | ----: | -----------------: | ---------------: | :---------------- |
-| NVLink 6     |                            ? |     2 |    36 |               1500 |             3000 | Rubin             |
-
-note: NVLink 6's per-lane rate is `?` because NVIDIA publishes only the per-GPU aggregate (`3 TB/s` duplex, `1500` GBps unidirectional). Figures are for the standard Rubin GPU; Rubin CPX and Rubin Ultra are separate parts with their own NVLink.
+note: NVLink 6's lanes and per-lane rate are `?`: NVIDIA publishes only the link count and the per-GPU bandwidth. It gives two per-GPU figures: 3TBps duplex, used here, on the [NVLink page](https://www.nvidia.com/en-us/data-center/nvlink/) and the [Vera Rubin NVL72 page](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/), and 3.6TBps on the [HGX page](https://www.nvidia.com/en-us/data-center/hgx/). Figures are for the standard Rubin GPU; Rubin CPX and Rubin Ultra are separate parts with their own NVLink.
 
 There is a good overview of evolution of NVLink (1 to 4) [here](https://www.naddod.com/blog/unveiling-the-evolution-of-nvlink).
 
 The largest PCIe 16x slot has 16 lanes. Smaller slots have less lanes, 1x == 1 lane.
 
-NVIDIA Rubin nodes come equipped with PCIe 6 and NVLink 6. So there NVLink is ~15x faster than PCIe.
+NVIDIA Rubin nodes come equipped with PCIe 6 and NVLink 6. So there NVLink is ~12x faster than PCIe.
 
-NVIDIA Blackwell nodes come equipped with PCIe 6 and NVLink 5. So there NVLink is ~7x faster than PCIe.
+NVIDIA B300 nodes come equipped with PCIe 6 and NVLink 5. So there NVLink is ~7x faster than PCIe. B200 nodes with PCIe 5 CPUs, such as [DGX B200](https://docs.nvidia.com/dgx/dgxb200-user-guide/introduction-to-dgxb200.html), get ~14x.
 
 NVIDIA Hopper nodes typically come equipped with PCIe 5 and NVLink 4. So there NVLink is ~7x faster than PCIe.
 
@@ -407,22 +400,15 @@ Of course, other A100 and H100s node reports may vary, e.g. the number of cpu co
 
 This is a high-bandwidth connection between Grace CPU and GPUs on GH200 and GB200+ modules, Vera CPU and Rubin GPUs.
 
-As of 2026-08 there is no public spec of the speed, but I found 450GBps unidirectional mentioned [here](https://newsletter.semianalysis.com/p/gb200-hardware-architecture-and-component#%C2%A7the-4-rack-scale-form-factors-of-blackwell) for GB200. As compared to 900GBps unidirectional bandwidth for NVLink-5 - so half the speed of the latter.
-
-request: I'm looking for an official spec if you find one please let me know.
+NVIDIA gives NVLink-C2C's duplex bandwidth per CPU, 900GBps for Grace and 1.8TBps for Vera, in its [Vera Rubin platform blog](https://developer.nvidia.com/blog/inside-the-nvidia-rubin-platform-six-new-chips-one-ai-supercomputer/). One CPU serves two GPUs in GB200, GB300 and Vera Rubin superchips. On Grace Blackwell, C2C's 450GBps unidirectional is half of NVLink 5's 900GBps per GPU.
 
 **Generally available:**
 
 | Architecture    | Uni-dir.<br>(GBps) | NVLink<br>(GBps) | NVLink<br>gen |
 | :-------------- | -----------------: | ---------------: | ------------: |
-| Grace/Hopper    |                450 |              900 |             4 |
+| Grace/Hopper    |                450 |              450 |             4 |
 | Grace/Blackwell |                450 |              900 |             5 |
-
-**Announced, availability not confirmed:**
-
-| Architecture    | Uni-dir.<br>(GBps) | NVLink<br>(GBps) | NVLink<br>gen |
-| :-------------- | -----------------: | ---------------: | ------------: |
-| Vera/Rubin      |                900 |             1800 |             6 |
+| Vera/Rubin      |                900 |             1500 |             6 |
 
 Next, it's important to understand that these speeds are of a standalone C2C technology and it can be much lower when integrated into the system, when bottlenecked by other components.
 
@@ -489,7 +475,7 @@ A [DGX H100 SuperPOD](https://docs.nvidia.com/dgx-superpod/reference-architectur
 
 Additionally, NVSwitch gen3 and higher comes with [NVIDIA Scalable Hierarchical Aggregation Reduction Protocol (SHARP)](#sharp) which can boost both the intra- and inter-node speeds for `all-reduce`. NCCL versions now have [`NCCL_ALGO=NVLS`](#nccl_algo) which boosts the intra-node `all-reduce` bandwidth up to 30%, and inter-node `all-reduce` by about 25%.
 
-Recently [GB200 NVL72](https://www.nvidia.com/en-us/data-center/gb200-nvl72/) has been introduced, which uses NVSwitch to put 72 Blackwell GPUs into a single node all inter-connected at NVLink 5 900GBps unidirectional speed. So instead of having an 8-GPU node, now we have a 72-GPU node (even though physically they don't all reside on the same board).
+[GB200 NVL72](https://www.nvidia.com/en-us/data-center/gb200-nvl72/) and GB300 NVL72 use NVSwitch to put 72 Blackwell or Blackwell Ultra GPUs into a single node all inter-connected at NVLink 5 900GBps unidirectional speed, and Vera Rubin NVL72 does the same at NVLink 6 1500GBps. So instead of having an 8-GPU node, now we have a 72-GPU node (even though physically they don't all reside on the same board). NVIDIA plans [576-GPU NVLink domains](https://developer.nvidia.com/blog/nvidia-vera-rubin-pod-seven-chips-five-rack-scale-systems-one-ai-supercomputer/) of eight Rubin Ultra racks.
 
 ### Infinity Fabric / xGMI
 
@@ -608,7 +594,7 @@ Sorted by Total unidirectional bandwidth descending, then Rate/interface descend
 Notes:
 
 1. [NVIDIA DGX B300 specifications](https://www.nvidia.com/en-us/data-center/dgx-b300/) - eight single-port ConnectX-8 adapters.
-2. [AWS EC2 accelerated-computing network specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html) - the `v1`-`v4` EFA generation labels are AWS's own, taken from the [supported instance types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa.html#efa-instance-types) tables, which group instances under `Nitro v3 (EFA v1)` through `Nitro v6 (EFA v4)` headings. The generation follows the Nitro version, not the accelerator - see [EFA](#efa).
+2. [AWS EC2 accelerated-computing network specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html) - the `v1`-`v5` EFA generation labels are AWS's own, taken from the [supported instance types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa.html#efa-instance-types) tables, which group instances under `Nitro v3 (EFA v1)` through `Nitro v7 (EFA v5)` headings. The generation follows the Nitro version, not the accelerator - see [EFA](#efa).
 3. [Intel Gaudi3 white paper](https://www.intel.com/content/www/us/en/content-details/817486/intel-gaudi-3-ai-accelerator-white-paper.html)
 4. [NVIDIA DGX H100/H200 user guide](https://docs.nvidia.com/dgx/dgxh100-user-guide/introduction-to-dgxh100.html) - eight single-port ConnectX-7 adapters.
 5. [Intel Gaudi2 data sheet](https://habana.ai/wp-content/uploads/2023/10/HLS-Gaudi2_Datasheet_10_23.pdf)
@@ -639,6 +625,7 @@ The tables in this chapter mostly count node-level bandwidth, but you buy adapte
 
 | Adapter             | Vendor | Protocol                 | Throughput<br>per adapter<br>(Gbps) | Notes |
 | :------------------ | :----- | :----------------------- | ----------------------------------: | :---- |
+| ConnectX-9 SuperNIC | NVIDIA | InfiniBand XDR, Ethernet |                                 800 | 1     |
 | ConnectX-8 SuperNIC | NVIDIA | InfiniBand XDR, Ethernet |                                 800 | 1,3   |
 | ConnectX-7 HCA      | NVIDIA | InfiniBand NDR, Ethernet |                                 400 | 1,3   |
 
@@ -646,7 +633,6 @@ The tables in this chapter mostly count node-level bandwidth, but you buy adapte
 
 | Adapter               | Vendor   | Protocol                          | Throughput<br>per adapter<br>(Gbps) | Notes |
 | :-------------------- | :------- | :-------------------------------- | ----------------------------------: | :---- |
-| ConnectX-9 SuperNIC   | NVIDIA   | Ethernet                          |                                1600 | 1,5   |
 | BXI V3 mezzanine card | Bull     | Portals 4 over Ethernet           |                                 800 | 7     |
 | CN6000 SuperNIC       | Cornelis | Omni-Path, RoCEv2, Ultra Ethernet |                                 800 | 6     |
 | Pensando Vulcano      | AMD      | Ultra Ethernet                    |                                 800 | 2,4   |
@@ -655,11 +641,11 @@ The tables in this chapter mostly count node-level bandwidth, but you buy adapte
 
 Notes:
 
-1. [NVIDIA InfiniBand adapters](https://www.nvidia.com/en-us/networking/infiniband-adapters/) - NVIDIA states "up to 1.6 terabits per second (Tb/s) throughput" for ConnectX-9, "up to 800 gigabits per second (Gb/s) of data throughput" for ConnectX-8 and "400Gb/s throughput" for ConnectX-7. Port counts and PCIe generations aren't published there, so per-port rates can't be derived from this source.
+1. [NVIDIA InfiniBand adapters](https://www.nvidia.com/en-us/networking/infiniband-adapters/) - NVIDIA states "up to 800 gigabits per second (Gb/s) of data throughput" for ConnectX-8 and "400Gb/s throughput" for ConnectX-7. NVIDIA's "up to 1.6 terabits per second (Tb/s) throughput" for ConnectX-9 is per GPU: the [ConnectX-9 manual](https://networking-docs.nvidia.com/connectx9hw/introduction) gives "up to 800 gigabit per second" per adapter, and Vera Rubin NVL72 has two per GPU. Port counts and PCIe generations aren't published there, so per-port rates can't be derived from this source.
 2. [AMD Pensando networking](https://www.amd.com/en/products/network-interface-cards/pensando.html) - "up to 800 Gbps of Ethernet connectivity" for Vulcano and "up to 400 Gbps Ethernet speeds" for Pollara 400.
 3. The InfiniBand generation pairing isn't on NVIDIA's adapter page - it's taken from the platform rows in the [node table above](#inter-node-networking), where DGX B300 XDR uses eight ConnectX-8 at 800Gbps and DGX H100 NDR uses eight ConnectX-7 at 400Gbps.
 4. Pre-release as of 2026-07-30. AMD's Vulcano numbers come from "AMD Engineering silicon modeling and AMD synthetic benchmark simulation" and "may vary when actual product(s) are released in market". AMD advertises "up to 2.4 Tbps of scale-out bandwidth per GPU" for Vulcano. That's three 800Gbps NICs attached to one GPU - a platform configuration, not a single faster NIC. Same trap as the node-aggregate columns elsewhere in this chapter.
-5. These two sit under `Announced, availability not confirmed` because the vendor page names the product but states no availability, not because the vendor says it is unreleased. NVIDIA lists ConnectX-9 in its adapter portfolio without a ship date; AMD gives Pollara 400 a partner platform catalog, which implies it ships, but says so nowhere. Neither is claimed here as available or unavailable.
+5. AMD lists partner platforms for Pollara 400 but doesn't confirm general availability.
 6. [Cornelis CN6000 SuperNIC adapters](https://www.cornelis.com/product/cornelis-cn6000-omni-path-adapters) - Bandwidth `800G`; Performance `1.6Tbps bidirectional (800Gbps Tx and 800Gbps Rx)`; Dual QSFP-DD (`x4` @ 112 Gbps/lane); PCIe 6.0 x16. The throughput column is unidirectional, same convention as CN5000 / ConnectX. Pre-GA; see [inter-node](#inter-node-networking) note 11.
 7. [Bull BXI V3 datasheet](https://www.bull.com/hubfs/Documents/Factsheets/Bull-BXI-V3-Datasheet.pdf) - `QSFP-DD / 1x 400 Gb/s` for the PCIe card, `QSFP-DD / 2x 400 Gb/s` for the mezzanine card, which holds [two NICs](https://www.nextplatform.com/connect/2024/12/10/eviden-mainstreams-bxi-interconnect-thanks-to-ultra-ethernet-and-ai-boom/1637936). No shipment announced as of 2026-11.
 
@@ -824,10 +810,12 @@ If a job has to span sites, this is the layer that decides whether it is possibl
 - EFA v3 3.2Tbps (since Q1-2025, P5en AWS instances - 16 200GbE (4x56G) NICs! and Trn2 AWS instances) - same theoretical speed as v2, but should be delivering a much better actual speed at real world message sizes.
 - EFA v4 3.2Tbps (P6-B200 AWS instances - 8x 400Gbps NICs, i.e. 400Gbps per accelerator)
 - EFA v4 6.4Tbps (P6-B300 AWS instances, since Q4-2025 - 16x 400Gbps NICs, i.e. 800Gbps per accelerator). The 2x over B200 comes from doubling the NIC count at the same per-NIC rate, which AWS attributes to PCIe Gen6 - so don't assume "EFA v4" implies 6.4Tbps.
+- EFA v4 6.4Tbps (P7-Rubin AWS instances, since 2026-12 - 800Gbps per accelerator)
+- EFA v5 6.4Tbps (P7n-VeraRubin AWS instances, since 2026-12 - 4 GPUs, i.e. 1600Gbps per accelerator; 115.2Tbps per 72-GPU UltraServer with UltraCluster)
 
-The generation labels above are AWS's own: its [supported instance types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa.html#efa-instance-types) page groups every EFA-capable instance under a `Nitro v3 (EFA v1)` through `Nitro v6 (EFA v4)` heading. The per-instance bandwidth figures come from the separate [network specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html) page, so the two pages are the pair you need.
+The generation labels above are AWS's own: its [supported instance types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa.html#efa-instance-types) page groups every EFA-capable instance under a `Nitro v3 (EFA v1)` through `Nitro v7 (EFA v5)` heading. The per-instance bandwidth figures come from the separate [network specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html) page, so the two pages are the pair you need.
 
-footnote: the EFA generation tracks the Nitro generation, not the accelerator - and it says nothing about per-accelerator bandwidth. `p6e-gb200.36xlarge` sits under `Nitro v5 (EFA v3)` while `p6-b200.48xlarge` and `p6-b300.48xlarge` are under `Nitro v6 (EFA v4)`, yet the GB200 instance is the faster of the two per accelerator: AWS lists 3200Gbps for its 4 B200s, i.e. 800Gbps (100GBps) each, against the same 3200Gbps spread across 8 on P6-B200, i.e. 400Gbps (50GBps) each. So a higher `v` implies neither newer silicon above it nor more bandwidth per accelerator.
+footnote: the EFA generation tracks the Nitro generation, not the accelerator - and it says nothing about per-accelerator bandwidth. `p6-b200.48xlarge` and `p6e-gb200.36xlarge` both sit under `Nitro v6 (EFA v4)` with 3200Gbps, but across 8 B200s on P6-B200, i.e. 400Gbps (50GBps) each, and across 4 on P6e-GB200, i.e. 800Gbps (100GBps) each. So the `v` doesn't tell you the bandwidth per accelerator.
 
 To count the EFA devices on a node:
 
@@ -1963,7 +1951,7 @@ NCCL>=2.28 can also change how many CTAs NCCL picks for each collective under th
 
 The `NCCL_CTA_POLICY` environment variable sets the policy for every communicator, as `DEFAULT`, `EFFICIENCY` or `ZERO` since NCCL 2.29, and silently replaces the policy in their configs. With `zero` NCCL runs `all_gather` and `all_to_all` on the copy engines, the GPU's direct memory access (DMA) engines, which copy data between the GPUs' memories without using any SMs. That needs [symmetric memory](#symmetric-memory), so use `--cta-policy zero` together with the benchmarks' `--sym-mem` flag. `all_reduce` and `reduce_scatter` keep their kernels, as the copy engines can only copy data, not add it up, and so do collectives with [SHARP](#sharp): the switches add up the values, but the kernel's CTAs still issue the loads and stores.
 
-What each policy cost the collectives and the compute running next to them on an 8x B200 node is measured in [Trading collective speed for compute: CTA policy](exposed-communication.md#trading-collective-speed-for-compute-cta-policy).
+What each policy cost the collectives and the compute running next to them on an 8x B300 node is measured in [Trading collective speed for compute: CTA policy](exposed-communication.md#trading-collective-speed-for-compute-cta-policy).
 
 
 ## Parallelism network collectives

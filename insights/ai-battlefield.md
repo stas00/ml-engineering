@@ -48,7 +48,7 @@ Corollary: If when you buy or rent hardware you invest in the fastest accelerato
 - It's very surprising that almost everybody involved in the domain of AI shares a lot of the discoveries with the community.
 - Surely, companies don't disclose all of their IP, but a lot of it does get shared in the form of knowledge or model weights
 - Companies that publish a lot of IP and models tend to attract higher quality talent.
-- Twitter seems to be the central platform where one must be to follow what's going on
+- X (formerly Twitter) seems to be the central platform where one must be to follow what's going on
 
 
 
@@ -152,7 +152,7 @@ Cons:
 
 ### Buying hardware
 
-It's mainly universities that buy and build their own clusters, and some big companies do that too.
+Big companies, such as hyperscalers and AI labs, buy and build their own clusters, and so do HPC centers and some universities.
 
 Pros:
 
@@ -261,25 +261,24 @@ Why can't the advertised TFLOPS be achieved? It's because it takes time to move 
 
 ### Accelerators
 
-As of 2026-08 here are the most common accelerators that can be used for training, finetuning and inferencing ML models:
+As of 2026-12 here are the most common accelerators that can be used for training, finetuning and inferencing ML models:
 
 Widely available:
 
-  * NVIDIA H200, B200, B300 - B300 systems are shipping
+  * NVIDIA H200, B200, B300 and Rubin - Rubin is generally available on AWS, Google Cloud and Oracle Cloud
   * AMD MI325X, MI350X and MI355X - neoclouds primarily, but large CSPs have started offering AMD too
   * Intel Gaudi3 - on Intel's cloud and via OEM servers
 
 Available, but locks you in:
 
-  * Google TPUs - fast, but a lock-in to one vendor and one cloud, and the software path is XLA rather than CUDA. It appears Google started to sell TPUs to some companies (outside of their cloud) - not officially confirmed, but it would weaken the lock-in argument if it holds
-  * AWS Trainium2 - on AWS, also XLA
+  * Google TPUs - fast, but a lock-in to one vendor, and the software path is XLA rather than CUDA. No longer one cloud: Google now also [lets customers put TPUs in their own data centers](https://blog.google/innovation-and-ai/infrastructure-and-cloud/global-network/tpu-8i-max-and-8tx/)
+  * AWS Trainium2 and Trainium3 - on AWS only
   * Cerebras WaferScale Engine - on Cerebras' cloud
 
 Not yet available:
 
-  * NVIDIA Rubin - in full production and shipping to select enterprise customers (CoreWeave limited availability, Cognition running production workloads); no self-serve cloud rental or public pricing yet as of 2026-10, first hyperscaler GA (Google Cloud A5X) expected 2026-11
-  * AMD MI455X - Helios volume deployments expected 2H-2026
-  * SambaNova SN50 - shipping "in the second half of 2026"; SN40L is the current part
+  * AMD MI455X - the first Helios racks run workloads for Anthropic, Meta, Microsoft, OpenAI and Oracle; no general availability yet
+  * SambaNova SN50 - orderable since 2026-11, rolling out in phases; SN40L is the current part
   * Intel GPU D-series / D270 (Crescent Island) - inference GPU, launched OCP 2026, customer sampling H2-2026; 160GB LPDDR5X (ODM up to 480GB) @ 1.5TBps, FP8 1.3 PFLOPS (only published compute figure)
 
 Regional:
@@ -329,21 +328,21 @@ US export controls keep the best US-designed accelerators out of China, so China
 
 #### Accelerator Interoperability
 
-In general most (all?) accelerators are supported by major frameworks like PyTorch or TensorFlow and the same code should run everywhere with small modifications as long as it doesn't use any accelerator-specific functionality.
+In general most (all?) accelerators are supported by major frameworks like PyTorch or JAX and the same code should run everywhere with small modifications as long as it doesn't use any accelerator-specific functionality.
 
 For example, if your PyTorch application calls `torch.mm` - it should work everywhere, but if it includes custom CUDA kernels it'll only work on NVIDIA GPUs and may be on the recent AMD MI-series.
 
 - NVIDIA GPUs: all based on [CUDA](https://developer.nvidia.com/cuda/toolkit), which most training frameworks support. You can easily move between different NVIDIA GPUs and most things would work the same.
 
-- AMD MI250/MI3xx: with PyTorch using [ROCm](https://pytorch.org/blog/pytorch-for-amd-rocm-platform-now-available-as-python-package/) you can run most CUDA-based software as is. This is really the only inter-operable accelerator with the NVIDIA stack.
+- AMD MI250/MI3xx/MI455X: with PyTorch using [ROCm](https://pytorch.org/blog/pytorch-for-amd-rocm-platform-now-available-as-python-package/) you can run most CUDA-based software as is. This is really the only inter-operable accelerator with the NVIDIA stack.
 
-- Intel Gaudi2/Gaudi3: if you use HF Transformers/Diffusers you can use [optimum-habana](https://github.com/huggingface/optimum-habana). If you use HF Trainer with NVIDIA GPUs it should be relatively easy to switch to train/infer on Gaudi2.
+- Intel Gaudi2/Gaudi3: via Intel's [PyTorch and vLLM support](https://docs.habana.ai/en/latest/Release_Notes/GAUDI_Release_Notes.html). HF's [optimum-habana](https://github.com/huggingface/optimum-habana) reached end of support on 2026-10-31.
 
-- Google TPU and AWS Trainium: both via [XLA](https://openxla.org/xla) - PyTorch works, custom CUDA kernels don't
+- Google TPU: native PyTorch via [TorchTPU](https://cloud.google.com/blog/topics/ai-infrastructure/torchtpu-is-now-open-source-run-native-pytorch-on-tpus), compiled by [XLA](https://openxla.org/xla). AWS Trainium: native PyTorch via [TorchNeuron](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/) (beta). On both, PyTorch works, custom CUDA kernels don't
 
 - Huawei Ascend: via CANN, with MindSpore first-party and PyTorch adaptation alongside it
 
-- Cerebras: is also working on PyTorch support via [Cerebras Software Platform (CSoft) via XLA](https://www.cerebras.ai/blog/supporting-pytorch-on-the-cerebras-wafer-scale-engine/).
+- Cerebras: via the [Cerebras PyTorch API](https://training-docs.cerebras.ai/).
 
 Also in general most ML code could be compiled into cross-platform formats like [Open Neural Network Exchange (ONNX)](https://en.wikipedia.org/wiki/Open_Neural_Network_Exchange) which can be run on a variety of accelerators. This approach is typically used more often for inference workloads.
 
@@ -362,13 +361,13 @@ Also in general most ML code could be compiled into cross-platform formats like 
 | B200  |                      2250 |                 18 |                900 |                     6 |
 | Rubin |                      4000 |                 32 |               1500 |                    10 |
 
-- You can see that A100 was 2.5 faster than V100, and H100 is ~3x faster than A100. But the intra-node speed of NVLink has only increased by 150GBps each generation. NVLink 5.0 doubled the speed over NVLink 4.0 so it catches up a little bit with the compute speed ups. But the speed up is still insufficient.
+- You can see that A100 was 2.5 faster than V100, and H100 is ~3x faster than A100. But the intra-node speed of NVLink has only increased by 150GBps each generation up to H100. NVLink 5.0 doubled the speed over NVLink 4.0, and NVLink 6 added another 1.7x, so it keeps closer pace with the compute speed ups. But the speed up is still insufficient.
 
-- Moreover, each NVLink generation raised both the per-link bandwidth (2.5 → 3.125 → 6.25 → 12.5 GBps for NVLink 1–4, then 25 GBps for NVLink 5) and, in most generations, the number of links, so per-GPU bandwidth climbed from 80 GBps (P100) to 450 GBps (H100) to 900 GBps (B200).
+- Moreover, the per-lane rate rose every NVLink generation (2.5 → 3.125 → 6.25 → 12.5 → 25 GBps for NVLink 1–5), but NVLink 3 and 4 halved the lanes per link, so a link carried 25 GBps from NVLink 2 to 4. Per-GPU bandwidth grew from 80 GBps (P100) to 450 GBps (H100) by adding links, to 900 GBps (B200) by doubling the link speed, and to 1500 GBps (Rubin) over 36 links.
 
-- The inter-node situation isn't any better with most NICs there doing 100 or 200Gbps, and some 400Gbps are starting to emerge. (correspondingly in GBps: 12.5, 25 and 50). It's the same story here, some solutions provide dozens of NICs to get to higher speeds.
+- Inter-node, the per-GPU bandwidth went from 400Gbps on H100 and B200 to 800Gbps on B300 and up to 1.6Tbps on Rubin (correspondingly in GBps: 50, 100 and 200). It's the same story here, some solutions provide dozens of NICs to get to higher speeds.
 
-- Also typically with LLMs the payload is so large that network latency is often negligible for training. It's still quite important for inference.
+- Also typically with LLMs the payload is so large that network latency is often negligible for training - except for the mixture-of-experts (MoE) all-to-all, whose many small messages sit on the critical path (see [Expert parallelism's exposed communication](../network/exposed-communication.md#expert-parallelisms-exposed-communication)). It's still quite important for inference.
 
 
 #### Intra-node Network
@@ -377,7 +376,7 @@ Also in general most ML code could be compiled into cross-platform formats like 
 
 - If you need to reduce bits (e.g. gradients) across multiple nodes, it's the slowest link (Inter-node) that defines the overall throughput, though hierarchical algorithms sometimes can speed things up taking advantage of the faster intra-node bandwidth
 
-- [Tensor parallelism](../training/model-parallelism/README.md#tensor-parallelism) and [sequence parallelism](../training/model-parallelism/README.md#sequence-parallelism) have to remain within the node to be efficient - only makes sense with fast intra-node speed
+- [Tensor parallelism](../training/model-parallelism/README.md#tensor-parallelism) and [sequence parallelism](../training/model-parallelism/README.md#sequence-parallelism) have to remain within the fast scale-up domain to be efficient - the node, or up to 72 GPUs in an NVL72 rack. NVIDIA plans [576-GPU NVLink domains](https://developer.nvidia.com/blog/nvidia-vera-rubin-pod-seven-chips-five-rack-scale-systems-one-ai-supercomputer/) of eight NVL72 racks with Rubin Ultra in 2027.
 
 NVIDIA:
 
@@ -385,9 +384,9 @@ NVIDIA:
 900GBps (7.2Tbps) for B200/B300,
 450GBps (3.6Tbps) for H100/H200, 300GBps for A100 nodes.
 
-Intel Gaudi2:
+Intel Gaudi2 and Gaudi3:
 
-- 300Gbps card-to-card (100GbE RoCE v2 RDMA; same NICs also serve inter-node)
+- 300Gbps (Gaudi2) and 600Gbps (Gaudi3) card-to-card (100GbE and 200GbE RoCE v2 RDMA; same NICs also serve inter-node)
 
 [More details](../network/README.md#intra-node-networking)
 
@@ -418,7 +417,7 @@ There are 3 distinct Storage IO needs in the ML workload:
 
 - Shared Distributed Filesystem:
   1. non-parallel shared file systems can be extremely slow if you have a lot of small files (=Python!)
-  2. You want Parallel FS like GPFS (IBM Spectrum Scale) or Lustre (Open Source)
+  2. You want Parallel FS like GPFS (IBM Storage Scale) or Lustre (Open Source)
 
 [More details](../storage/README.md).
 
@@ -453,11 +452,11 @@ This is probably the least worrisome component.
 
 There is a lot of interest and investment in quantum computing, but it isn't relevant to ML training or inference yet.
 
-- Today's machines have at most a few dozen error-corrected qubits, and they have beaten classical computers only on narrow physics simulations.
+- Today's machines have at most about 100 error-protected (logical) qubits, and they have beaten classical computers only on narrow tasks, such as sampling benchmarks and physics simulations.
 
 - A quantum processing unit (QPU) can't be used alone: it needs CPUs and GPUs to control it, to correct its errors as it runs and to run the classical parts of every program. So the future of compute is QPUs, GPUs and CPUs working together.
 
-- The first fault-tolerant machines, able to run long computations without the errors piling up, are on [IBM](https://www.ibm.com/roadmaps/quantum/)'s and [Quantinuum](https://www.quantinuum.com/company/roadmaps)'s roadmaps for 2029, and [Google](https://ec.europa.eu/info/law/better-regulation/api/download/090166e51d84b35d) expects one in 2030 or later.
+- The first fault-tolerant machines, able to run long computations without the errors piling up, are on [QuEra](https://thequantuminsider.com/2026/06/15/quera-announces-2028-fault-tolerant-quantum-computer-and-expanded-aws-collaboration/)'s roadmap for 2028 and on [IBM](https://www.ibm.com/roadmaps/quantum/)'s and [Quantinuum](https://www.quantinuum.com/company/roadmaps)'s for 2029. [Google](https://blog.google/innovation-and-ai/technology/research/neutral-atom-quantum-computers/) expects commercially relevant quantum computers by the end of this decade.
 
 - ML is a poor fit even for those: an optimistic future quantum computer would still read data about 10,000 times slower than a GPU, so it suits problems with little data and a lot of compute rather than training on trillions of tokens ([Hoefler, Häner and Troyer](https://cacm.acm.org/research/disentangling-hype-from-practicality-on-realistically-achieving-quantum-advantage/)). Its first uses in ML will most likely be in modeling nature, e.g. molecules and materials in chemistry, which are quantum systems themselves, rather than in deep learning.
 
@@ -479,11 +478,11 @@ Here is the breakdown:
 
 - Training: 8 bytes for AdamW states, 4 bytes for grads, 4+2 bytes for weights
 
-- Inference: 2 bytes for weights (1 byte if you use quantization)
+- Inference: 2 bytes for weights (1 byte with 8-bit and about 0.5 byte with 4-bit quantization)
 
 - 1.25 is 25% for activations (very very approximate)
 
-For example: Let's take an 80B param model and 80GiB GPUs and calculate how many of them we will need for:
+For example: Let's take an 80B param model and 80GB GPUs and calculate how many of them we will need for:
 
 - Training: at least 23 GPUs `80*18*1.25/80`
 - Inference: at least 3 GPUs `80*2*1.25/80`

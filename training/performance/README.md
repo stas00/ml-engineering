@@ -627,7 +627,9 @@ As the model allocates and frees tensors, the GPU memory could fragment. That is
 Environment variable `PYTORCH_ALLOC_CONF` comes to help and allows you to replace the default memory allocation mechanisms with more efficient ones. For more information see [Memory management](https://docs.pytorch.org/docs/stable/notes/cuda.html#memory-management). I found `PYTORCH_ALLOC_CONF=expandable_segments:True` to be extremely helpful when the code performs a lot of tensor reshaping, which would normally massively fragment the GPU memory.
 
 
-### Host memory allocator: glibc, jemalloc and TCMalloc
+<a id="host-memory-allocator-glibc-jemalloc-and-tcmalloc"></a>
+
+### Host memory allocator
 
 [Memory fragmentation](#memory-fragmentation) above is about PyTorch's caching allocator for accelerator memory, and [pinned CPU memory](#pinned-cpu-memory-is-rounded-up-to-a-power-of-2) below about its caching allocator for pinned CPU memory. Most other host memory - CPU tensors that aren't pinned, numpy arrays, the temporary buffers of the `DataLoader` workers - comes from the C library's allocator, which on x86-64 Linux is glibc's `malloc` unless you replace it. The exception is the shared memory through which the `DataLoader` workers pass each batch to the main process: it doesn't come from `malloc`.
 
@@ -719,7 +721,7 @@ The benchmarks ran on two x86_64 CPU types, Intel Xeon Platinum 8488C and 8559C.
 
 Every allocator ran 3 times per benchmark, 6 times for the training step on the Xeon 8559C, with the allocators interleaved.
 
-The two nodes also have different GPUs, so compare the allocators within one row only. The allocator columns show the median of the runs. Each "vs glibc" column, computed before rounding, shows how much better (+) or worse (-) the allocator did than glibc, whether the metric is better higher (images/sec) or lower (time, memory, page faults).
+The two nodes also have different GPUs, so compare the allocators within one row only. The allocator columns show the median of the runs. The % after each median, computed before rounding, shows how much better (+) or worse (-) the allocator did than glibc, whether the metric is better higher (images/sec) or lower (time, memory, page faults).
 
 #### `DataLoader` results
 
@@ -730,16 +732,16 @@ In this table:
 - workers' page faults: the 12 workers' page faults, summed over the whole run.
 - peak worker memory: the highest peak resident memory of any worker.
 
-| Metric                         | CPU        | glibc | jemalloc | vs<br>glibc | jemalloc,<br>decay off | vs<br>glibc | gperftools<br>TCMalloc | vs<br>glibc | Google<br>TCMalloc | vs<br>glibc |
-| :----------------------------- | :--------- | ----: | -------: | ----------: | ---------------------: | ----------: | ---------------------: | ----------: | -----------------: | ----------: |
-| images/sec                     | Xeon 8488C |   589 |      583 |       -1.0% |                    594 |       +0.8% |                    602 |       +2.2% |                592 |       +0.4% |
-|                                | Xeon 8559C |   574 |      563 |       -2.0% |                    595 |       +3.6% |                    594 |       +3.5% |                602 |       +4.7% |
-| workers' kernel CPU, secs      | Xeon 8488C |  56.3 |     59.7 |       -6.2% |                   42.2 |      +24.9% |                   41.5 |      +26.3% |               41.3 |      +26.6% |
-|                                | Xeon 8559C |  64.6 |     66.8 |       -3.4% |                   49.1 |      +24.1% |                   49.0 |      +24.1% |               49.3 |      +23.7% |
-| workers' page faults, millions | Xeon 8488C |  29.5 |     33.0 |      -12.1% |                   26.4 |      +10.4% |                   25.2 |      +14.4% |               24.7 |      +16.2% |
-|                                | Xeon 8559C |  29.4 |     34.2 |      -16.3% |                   26.4 |      +10.3% |                   26.2 |      +10.9% |               25.6 |      +13.0% |
-| peak worker memory, MiB        | Xeon 8488C |  1687 |     1688 |       -0.1% |                   1698 |       -0.7% |                   1692 |       -0.3% |               1710 |       -1.4% |
-|                                | Xeon 8559C |  1694 |     1700 |       -0.4% |                   1704 |       -0.6% |                   1700 |       -0.4% |               1714 |       -1.2% |
+| Metric                         | CPU        | glibc |      jemalloc | jemalloc,<br>decay off | gperftools<br>TCMalloc | Google<br>TCMalloc |
+| :----------------------------- | :--------- | ----: | ------------: | ---------------------: | ---------------------: | -----------------: |
+| images/sec                     | Xeon 8488C |   589 |   583 (-1.0%) |            594 (+0.8%) |            602 (+2.2%) |        592 (+0.4%) |
+|                                | Xeon 8559C |   574 |   563 (-2.0%) |            595 (+3.6%) |            594 (+3.5%) |        602 (+4.7%) |
+| workers' kernel CPU, secs      | Xeon 8488C |  56.3 |  59.7 (-6.2%) |          42.2 (+24.9%) |          41.5 (+26.3%) |      41.3 (+26.6%) |
+|                                | Xeon 8559C |  64.6 |  66.8 (-3.4%) |          49.1 (+24.1%) |          49.0 (+24.1%) |      49.3 (+23.7%) |
+| workers' page faults, millions | Xeon 8488C |  29.5 | 33.0 (-12.1%) |          26.4 (+10.4%) |          25.2 (+14.4%) |      24.7 (+16.2%) |
+|                                | Xeon 8559C |  29.4 | 34.2 (-16.3%) |          26.4 (+10.3%) |          26.2 (+10.9%) |      25.6 (+13.0%) |
+| peak worker memory, MiB        | Xeon 8488C |  1687 |  1688 (-0.1%) |           1698 (-0.7%) |           1692 (-0.3%) |       1710 (-1.4%) |
+|                                | Xeon 8559C |  1694 |  1700 (-0.4%) |           1704 (-0.6%) |           1700 (-0.4%) |       1714 (-1.2%) |
 
 Notes:
 
@@ -750,12 +752,12 @@ Notes:
 
 #### Eager GPU work results
 
-| Metric                 | CPU        | glibc | jemalloc | vs<br>glibc | jemalloc,<br>decay off | vs<br>glibc | gperftools<br>TCMalloc | vs<br>glibc | Google<br>TCMalloc | vs<br>glibc |
-| :--------------------- | :--------- | ----: | -------: | ----------: | ---------------------: | ----------: | ---------------------: | ----------: | -----------------: | ----------: |
-| decode, ms/token       | Xeon 8488C | 17.84 |    17.52 |       +1.8% |                  17.28 |       +3.2% |                  17.38 |       +2.6% |              17.10 |       +4.2% |
-|                        | Xeon 8559C | 17.54 |    17.11 |       +2.5% |                  17.07 |       +2.7% |                  17.04 |       +2.8% |              17.43 |       +0.6% |
-| tiny ops, µs/iteration | Xeon 8488C | 138.5 |    133.3 |       +3.8% |                  134.0 |       +3.2% |                  135.1 |       +2.4% |              139.0 |       -0.4% |
-|                        | Xeon 8559C | 135.2 |    129.3 |       +4.3% |                  127.9 |       +5.4% |                  130.8 |       +3.2% |              136.3 |       -0.8% |
+| Metric                 | CPU        | glibc |      jemalloc | jemalloc,<br>decay off | gperftools<br>TCMalloc | Google<br>TCMalloc |
+| :--------------------- | :--------- | ----: | ------------: | ---------------------: | ---------------------: | -----------------: |
+| decode, ms/token       | Xeon 8488C | 17.84 | 17.52 (+1.8%) |          17.28 (+3.2%) |          17.38 (+2.6%) |      17.10 (+4.2%) |
+|                        | Xeon 8559C | 17.54 | 17.11 (+2.5%) |          17.07 (+2.7%) |          17.04 (+2.8%) |      17.43 (+0.6%) |
+| tiny ops, µs/iteration | Xeon 8488C | 138.5 | 133.3 (+3.8%) |          134.0 (+3.2%) |          135.1 (+2.4%) |      139.0 (-0.4%) |
+|                        | Xeon 8559C | 135.2 | 129.3 (+4.3%) |          127.9 (+5.4%) |          130.8 (+3.2%) |      136.3 (-0.8%) |
 
 Notes:
 
@@ -765,12 +767,12 @@ Notes:
 
 In this table, the step time is each rank's median over steps 11-20, and the host memory each rank's peak resident memory, both the largest of the 8 ranks.
 
-| Metric                    | CPU        | glibc | jemalloc | vs<br>glibc | jemalloc,<br>decay off | vs<br>glibc | gperftools<br>TCMalloc | vs<br>glibc | Google<br>TCMalloc | vs<br>glibc |
-| :------------------------ | :--------- | ----: | -------: | ----------: | ---------------------: | ----------: | ---------------------: | ----------: | -----------------: | ----------: |
-| step, ms                  | Xeon 8488C |  8407 |     8285 |       +1.4% |                   8389 |       +0.2% |                   8186 |       +2.6% |               8299 |       +1.3% |
-|                           | Xeon 8559C |  4807 |     4734 |       +1.5% |                   4868 |       -1.3% |                   4848 |       -0.8% |               4682 |       +2.6% |
-| host memory per rank, GiB | Xeon 8488C |  20.5 |     20.4 |       +0.4% |                   22.3 |       -8.8% |                   20.8 |       -1.4% |               21.3 |       -3.9% |
-|                           | Xeon 8559C |  21.1 |     20.9 |       +1.0% |                   22.9 |       -8.4% |                   22.4 |       -6.2% |               21.7 |       -2.8% |
+| Metric                    | CPU        | glibc |     jemalloc | jemalloc,<br>decay off | gperftools<br>TCMalloc | Google<br>TCMalloc |
+| :------------------------ | :--------- | ----: | -----------: | ---------------------: | ---------------------: | -----------------: |
+| step, ms                  | Xeon 8488C |  8407 | 8285 (+1.4%) |           8389 (+0.2%) |           8186 (+2.6%) |       8299 (+1.3%) |
+|                           | Xeon 8559C |  4807 | 4734 (+1.5%) |           4868 (-1.3%) |           4848 (-0.8%) |       4682 (+2.6%) |
+| host memory per rank, GiB | Xeon 8488C |  20.5 | 20.4 (+0.4%) |           22.3 (-8.8%) |           20.8 (-1.4%) |       21.3 (-3.9%) |
+|                           | Xeon 8559C |  21.1 | 20.9 (+1.0%) |           22.9 (-8.4%) |           22.4 (-6.2%) |       21.7 (-2.8%) |
 
 Notes:
 

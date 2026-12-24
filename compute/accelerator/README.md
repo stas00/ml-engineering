@@ -24,11 +24,11 @@ AMD:
 
 ## Bird's eye view on the high end accelerator reality
 
-While this might be changing in the future, unlike the consumer GPU market, as of 2026-08 there aren't that many high end accelerators, and if you rent on the cloud, most providers will have more or less the same few accelerators to offer.
+While this might be changing in the future, unlike the consumer GPU market, as of 2026-12 there aren't that many high end accelerators, and if you rent on the cloud, most providers will have more or less the same few accelerators to offer.
 
 GPUs:
-- As of today, ML clouds/HPCs already have B200s/B300s, and GB200/GB300 NVL72 racks are shipping. Rubin is expected to emerge in H2-2026.
-- AMD's MI325X is now widely available on Tier 2 cloud providers. MI355X is starting to emerge. MI455X hopefully in 2026. New: large CSPs started to offer AMD GPUs
+- As of today, ML clouds/HPCs already have B200s/B300s, and GB200/GB300 NVL72 racks are shipping. Rubin is generally available on AWS, Google Cloud and Oracle Cloud.
+- AMD's MI325X is now widely available on Tier 2 cloud providers. MI355X is starting to emerge. The first Helios racks, AMD's rack-scale MI450-series system, run workloads for Anthropic, Meta, Microsoft, OpenAI and Oracle, with no general availability yet. New: large CSPs started to offer AMD GPUs
 - Intel's GPU D-series (D270, code-named Crescent Island) is an inference-oriented Xe3P data-center GPU, launched at OCP 2026 with customer sampling in H2-2026. Intel has published only its FP8 peak (1.3 PFLOPS). See [Intel GPU D-series](#intel-gpu-d-series-crescent-island)
 
 HPU:
@@ -36,15 +36,15 @@ HPU:
 - Falcon Shores is to replace Gaudi in 2025 - update - the project has been canceled
 
 TPU:
-- Google's TPUs are, of course, available but they aren't the most desirable accelerators because you can only rent them, and the software isn't quite easily convertible between GPUs and TPUs, and so many (most?) developers remain in the GPU land, since they don't want to be locked into a hardware which is a Google monopoly.
-- Amazon's Trainium2 is very similar to the TPU architecture and is available on AWS
+- Google's TPUs can be rented on GCP, and Google now also lets customers deploy them in their own data centers. [TorchTPU](#google-tpu) runs PyTorch on them natively, but many (most?) developers remain in the GPU land, since they don't want to be locked into a hardware which is a Google monopoly.
+- Amazon's Trainium2, very similar to the TPU architecture, and Trainium3 are available only from AWS
 
 On Pods and racks:
 - Cerebras' WaferScale Engine (WSE)
-- SambaNova's SambaRack (SN40L today, SN50 from H2-2026)
+- SambaNova's SambaRack (SN40L today, SN50 orderable through Supermicro since 2026-11)
 - dozens of different pod and rack configs that compose the aforementioned GPUs with super-fast interconnects.
 
-That's about it as of 2026-07-31.
+That's about it as of 2026-12-23.
 
 The rest of this document will compare most of the above in details and if you want to read the specs please head [here](#high-end-accelerators-for-ml-workloads).
 
@@ -253,41 +253,42 @@ Let's look at the supported [dtypes](../../training/dtype.md) and the correspond
 
 **Generally available:**
 
-| Accelerator \ TFLOPS  | fp32  | tf32   | fp16 | bf16 | fp8  | int8 | fp6   | mxfp4 | nvfp4 | Notes |
-| :-------------------- | ----: | -----: | ---: | ---: | ---: | ---: | ----: | ----: | ----: | ----: |
-| NVIDIA GB300 SXM      |  80.0 | 1250.0 | 2500 | 2500 | 5000 | 5000 |  5000 | 15000 | 15000 |    24 |
-| NVIDIA GB200 SXM      |  80.0 | 1250.0 | 2500 | 2500 | 5000 | 5000 |  5000 | 10000 | 10000 |    23 |
-| AMD MI355X            | 157.3 |      ? | 2500 | 2500 | 5000 | 5000 | 10100 | 10100 |     X |    22 |
-| Google TPU v7x        |     ? |      ? | 2307 | 2307 | 4614 |    ? |     ? |     ? |     ? |    25 |
-| AMD MI350X            | 144.2 |      ? | 2300 | 2300 | 4600 | 4600 |  9200 |  9200 |     X |    22 |
-| NVIDIA B300 SXM       |  80.0 | 1125.0 | 2250 | 2250 | 4500 | 4500 |  4500 | 13500 | 13500 |    21 |
-| NVIDIA B200 SXM       |  80.0 | 1125.0 | 2250 | 2250 | 4500 | 4500 |  4500 |  9000 |  9000 |    20 |
-| Intel Gaudi3          | 229.0 |  459.0 |  459 | 1677 | 1677 |    V |     X |     X |     X |  8,19 |
-| AMD MI325X            | 163.4 |  653.7 | 1300 | 1300 | 2610 | 2600 |     X |     X |     X |    18 |
-| AMD MI300X            | 163.4 |  653.7 | 1300 | 1300 | 2610 | 2600 |     X |     X |     X |    17 |
-| NVIDIA H200 SXM       |  67.0 |  494.5 |  989 |  989 | 1979 | 1979 |     X |     X |     X |    16 |
-| NVIDIA H100 SXM       |  67.0 |  494.5 |  989 |  989 | 1979 | 1979 |     X |     X |     X | 12,15 |
-| NVIDIA GH200 SXM      |  67.0 |  494.5 |  989 |  989 | 1979 | 1979 |     X |     X |     X |    14 |
-| Google TPU v6e        |     ? |      ? |  918 |  918 |  918 | 1836 |     X |     X |     X |    13 |
-| NVIDIA H200 NVL       |  60.0 |  417.5 |  835 |  835 | 1670 | 1670 |     X |     X |     X |    29 |
-| NVIDIA H100 PCIe      |  51.0 |  378.0 |  756 |  756 | 1513 | 1513 |     X |     X |     X |    12 |
-| AWS Trainium2 / Ultra | 181.0 |  667.0 |  667 |  667 | 1299 |    X |     X |     X |     X |    11 |
-| Google TPU v5p        |     X |      X |    X |  459 |    X |  918 |     X |     X |     X |    10 |
-| Intel Gaudi2          |     V |      V |    V |  432 |  865 |    V |     X |     X |     X |   8,9 |
-| AMD MI250X            |  47.9 |      X |  383 |  383 |    X |  383 |     X |     X |     X |     7 |
-| NVIDIA L40S           |  91.6 |  183.0 |  362 |  362 |  733 |  733 |     X |     X |     X |     6 |
-| AMD MI250             |  45.3 |      X |  362 |  362 |    X |  362 |     X |     X |     X |     5 |
-| NVIDIA A100 SXM       |  19.5 |  156.0 |  312 |  312 |    X |  624 |     X |     X |     X |     4 |
-| NVIDIA A100 PCIe      |  19.5 |  156.0 |  312 |  312 |    X |  624 |     X |     X |     X |   3,4 |
-| Google TPU v4         |     X |      X |    X |  275 |    X |  275 |     X |     X |     X |     2 |
-| Google TPU v5e        |     X |      X |    X |  197 |    X |  394 |     X |     X |     X |     1 |
+| Accelerator \ TFLOPS  | fp32  | tf32   | fp16 | bf16 | fp8   | int8 | fp6   | mxfp4 | nvfp4 | Notes |
+| :-------------------- | ----: | -----: | ---: | ---: | ----: | ---: | ----: | ----: | ----: | ----: |
+| NVIDIA Rubin SXM      | 130.0 | 2000.0 | 4000 | 4000 | 17500 |  250 | 17500 |     ? | 35000 |    26 |
+| NVIDIA GB300 SXM      |  80.0 | 1250.0 | 2500 | 2500 |  5000 |  165 |  5000 | 15000 | 15000 |    24 |
+| NVIDIA GB200 SXM      |  80.0 | 1250.0 | 2500 | 2500 |  5000 | 5000 |  5000 | 10000 | 10000 |    23 |
+| AMD MI355X            | 157.3 |      ? | 2500 | 2500 |  5000 | 5000 | 10100 | 10100 |     X |    22 |
+| Google TPU v7x        |     ? |      ? | 2307 | 2307 |  4614 |    ? |     ? |     ? |     ? |    25 |
+| AMD MI350X            | 144.2 |      ? | 2300 | 2300 |  4600 | 4600 |  9200 |  9200 |     X |    22 |
+| NVIDIA B300 SXM       |  80.0 | 1125.0 | 2250 | 2250 |  4500 |  150 |  4500 | 13500 | 13500 |    21 |
+| NVIDIA B200 SXM       |  80.0 | 1125.0 | 2250 | 2250 |  4500 | 4500 |  4500 |  9000 |  9000 |    20 |
+| Intel Gaudi3          | 229.0 |  459.0 |  459 | 1677 |  1677 |    V |     X |     X |     X |  8,19 |
+| AMD MI325X            | 163.4 |  653.7 | 1300 | 1300 |  2610 | 2600 |     X |     X |     X |    18 |
+| AMD MI300X            | 163.4 |  653.7 | 1300 | 1300 |  2610 | 2600 |     X |     X |     X |    17 |
+| NVIDIA H200 SXM       |  67.0 |  494.5 |  989 |  989 |  1979 | 1979 |     X |     X |     X |    16 |
+| NVIDIA H100 SXM       |  67.0 |  494.5 |  989 |  989 |  1979 | 1979 |     X |     X |     X | 12,15 |
+| NVIDIA GH200 SXM      |  67.0 |  494.5 |  989 |  989 |  1979 | 1979 |     X |     X |     X |    14 |
+| Google TPU v6e        |     ? |      ? |  918 |  918 |   918 | 1836 |     X |     X |     X |    13 |
+| NVIDIA H200 NVL       |  60.0 |  417.5 |  835 |  835 |  1670 | 1670 |     X |     X |     X |    29 |
+| NVIDIA H100 PCIe      |  51.0 |  378.0 |  756 |  756 |  1513 | 1513 |     X |     X |     X |    12 |
+| AWS Trainium3         | 183.0 |  671.0 |  671 |  671 |  2517 |    ? |     ? |  2517 |     X |    31 |
+| AWS Trainium2 / Ultra | 181.0 |  667.0 |  667 |  667 |  1299 |    X |     X |     X |     X |    11 |
+| Google TPU v5p        |     X |      X |    X |  459 |     X |  918 |     X |     X |     X |    10 |
+| Intel Gaudi2          |     V |      V |    V |  432 |   865 |    V |     X |     X |     X |   8,9 |
+| AMD MI250X            |  47.9 |      X |  383 |  383 |     X |  383 |     X |     X |     X |     7 |
+| NVIDIA L40S           |  91.6 |  183.0 |  362 |  362 |   733 |  733 |     X |     X |     X |     6 |
+| AMD MI250             |  45.3 |      X |  362 |  362 |     X |  362 |     X |     X |     X |     5 |
+| NVIDIA A100 SXM       |  19.5 |  156.0 |  312 |  312 |     X |  624 |     X |     X |     X |     4 |
+| NVIDIA A100 PCIe      |  19.5 |  156.0 |  312 |  312 |     X |  624 |     X |     X |     X |   3,4 |
+| Google TPU v4         |     X |      X |    X |  275 |     X |  275 |     X |     X |     X |     2 |
+| Google TPU v5e        |     X |      X |    X |  197 |     X |  394 |     X |     X |     X |     1 |
 
 **Announced, availability not confirmed:**
 
 | Accelerator \ TFLOPS | fp32  | tf32   | fp16 | bf16 | fp8   | int8 | fp6   | mxfp4 | nvfp4 | Notes |
 | :------------------- | ----: | -----: | ---: | ---: | ----: | ---: | ----: | ----: | ----: | ----: |
 | AMD MI455X           | 315.0 |      ? | 5000 | 5000 | 10000 | 5000 | 10000 | 20000 |     X |    27 |
-| NVIDIA Rubin SXM     | 130.0 | 2000.0 | 4000 | 4000 | 17500 | 2500 | 17500 | 35000 | 35000 |    26 |
 | Huawei Ascend 950DT  |     X |      X |  486 |  486 |   919 |    X |     X |  1783 |     X |    28 |
 | Intel GPU D270       |  20.5 |      ? |    ? |    ? |  1300 |    ? |     X |  2622 |     X |    30 |
 
@@ -313,16 +314,17 @@ Notes and sources - the `Notes` column of both tables points here. Numbers run f
 18. MI325X is the same compute as MI300X, but has more memory and more power (more efficient compute). See [AMD Instinct MI325X specifications](https://www.amd.com/en/products/accelerators/instinct/mi300/mi325x.html).
 19. Gaudi3 as of 2026-08 is running at 1600MHz (MME) and not the planned 1750MHz, therefore its BF16 TFLOPS are 1677 and not 1835 as per whitepaper spec. Same goes for fp8 which runs at the same TFLOPS as BF16.
 20. [NVIDIA DGX B200 datasheet](https://resources.nvidia.com/en-us-dgx-systems/dgx-b200-datasheet) - `FP4 Tensor Core: 144|72` petaFLOPS sparse|dense for 8 GPUs, so 9000 dense per GPU; the [HGX page](https://www.nvidia.com/en-us/data-center/hgx/) agrees (read 2026-10-02). NVIDIA publishes a single FP4 rate for Blackwell, which its GB200 NVL72 page labels `NVFP4`, and the tensor cores run both FP4 formats through the same `tcgen05.mma.kind::mxf4nvf4` instruction at the same rate (see the [CUTLASS Blackwell docs](https://docs.nvidia.com/cutlass/latest/media/docs/cpp/blackwell_functionality.html)), so the `mxfp4` and `nvfp4` columns of every NVIDIA Blackwell row carry the same number.
-21. [NVIDIA DGX B300 datasheet](https://resources.nvidia.com/en-us-dgx-systems/dgx-b300-datasheet) - `FP4 Tensor Core 144|108` PFLOPS sparse|dense for 8 GPUs, so 13500 dense per GPU, the "1.5x dense FP4" over B200 the datasheet advertises; the [HGX page](https://www.nvidia.com/en-us/data-center/hgx/) agrees (read 2026-10-02). The 15000 often quoted for B300 is GB300's per-GPU figure.
+21. [NVIDIA DGX B300 datasheet](https://resources.nvidia.com/en-us-dgx-systems/dgx-b300-datasheet) - `FP4 Tensor Core 144|108` PFLOPS sparse|dense for 8 GPUs, so 13500 dense per GPU, the "1.5x dense FP4" over B200 the datasheet advertises; the [HGX page](https://www.nvidia.com/en-us/data-center/hgx/) agrees (read 2026-10-02). The 15000 often quoted for B300 is GB300's per-GPU figure. `int8` is 150, the per-GPU dense figure in Table 3 of the [Blackwell technical brief](https://resources.nvidia.com/en-us-blackwell-architecture/blackwell-architecture-technical-brief). NVIDIA's other specs conflict with it: the [Blackwell Ultra datasheet](https://resources.nvidia.com/en-us-blackwell-architecture/blackwell-ultra-datasheet)'s 307 sparse gives 154 dense, and the [HGX page](https://www.nvidia.com/en-us/data-center/hgx/)'s 3 POPS sparse for 8 GPUs gives 188. Either way, Blackwell Ultra cut int8 about 30x from B200's 4500.
 22. [AMD Instinct MI355X specifications](https://www.amd.com/en/products/accelerators/instinct/mi350/mi355x.html) - these are AMD's dense figures. AMD also publishes `with Structured Sparsity` variants at exactly 2x - 10.1PFLOPS for OCP-FP8 and 5PFLOPS for FP16 matrix - so a 10.1PFLOPS fp8 number quoted elsewhere is the sparse one, not this table's. The `fp6` and `fp4` entries carry no sparsity qualifier on AMD's page and are dense. [MI350X](https://www.amd.com/en/products/accelerators/instinct/mi350/mi350x.html) is the same silicon at 2200MHz and 1000W, with everything scaled by the clock ratio (~144 vs ~157 fp32): AMD publishes 2.3PFLOPS FP16 and BF16, 4.6PFLOPS OCP-FP8 and INT8, and 9.2PFLOPS MXFP6 and MXFP4, all dense, with the same 2x `with Structured Sparsity` variants.
 23. Since GB200 is 2x B200 chips the table includes TFLOPS per chip for a fair comparison - you'd 2x it for the real GB200 - it also seems to run the B200 chips a bit faster so higher specs than standalone B200. This also means that instead of your typical 8-GPU node, with GB200 you will get a 4-GPU node instead (but it'd be the equivalent of 8x B200 w/ an additional ~10% faster compute). See [NVIDIA GB200 NVL72 specifications](https://www.nvidia.com/en-us/data-center/gb200-nvl72/).
-24. GB200 NVL72 and GB300 NVL72 seem to be the same but faster fp4 and more memory for the latter. See [NVIDIA GB300 NVL72 specifications](https://www.nvidia.com/en-us/data-center/gb300-nvl72/).
-25. [Google Cloud TPU v7x documentation](https://docs.cloud.google.com/tpu/docs/tpu7x) - Google calls it "the latest TPU available on Google Cloud" and documents using it through GKE or Compute Engine, so it is treated as available like every other TPU here, all of which are rent-only and capacity-gated. Only fp16, bf16 and fp8 are published; the rest of the row is `?` because Google has not stated those numbers.
-26. [NVIDIA Vera Rubin NVL72 specifications](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/) - pre-release, so these are announced figures rather than a shipped part's spec sheet
+24. GB200 NVL72 and GB300 NVL72 seem to be the same but faster fp4 and more memory for the latter. See [NVIDIA GB300 NVL72 specifications](https://www.nvidia.com/en-us/data-center/gb300-nvl72/). `int8` is half the sparse 330 TOPS of the [Blackwell Ultra datasheet](https://resources.nvidia.com/en-us-blackwell-architecture/blackwell-ultra-datasheet); the [Blackwell technical brief](https://resources.nvidia.com/en-us-blackwell-architecture/blackwell-architecture-technical-brief)'s GB300 NVL72 total of 12 petaOPS dense gives 167 per GPU.
+25. [Google Cloud TPU v7x documentation](https://docs.cloud.google.com/tpu/docs/tpu7x) - Generally available since 2026-03-31, per the [Cloud TPU release notes](https://docs.cloud.google.com/tpu/docs/release-notes). Only fp16, bf16 and fp8 are published; the rest of the row is `?` because Google has not stated those numbers.
+26. [NVIDIA Vera Rubin NVL72 specifications](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/) - the single Rubin GPU column, except `int8`, which is the dense figure from the Rubin GPU specifications on the [HGX page](https://www.nvidia.com/en-us/data-center/hgx/). NVIDIA publishes no MXFP4 rate for Rubin.
 27. AMD's MI455X figures come from its [product page](https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html), read on 2026-08-06. `fp32` 315, `fp16` 5000, `bf16` 5000 and `int8` 5000 are AMD's own dense numbers. `fp8`, `fp6` and `fp4` are halved from the 20100, 20100 and 40300 that AMD publishes, because those three are almost certainly with-sparsity figures that AMD did not declare as such: it labels the sparsity variants of FP16, BF16 and INT8 explicitly on the same page, all at 10100, and taking the three unlabelled numbers at face value would make fp8 4x bf16 where every other accelerator here is 2x - MI355X runs 2500, 5000, 10100. Halving restores that doubling exactly. AMD publishes no TF32 figure for this part, hence `?`. All of it remains AMD Performance Labs projections carrying "Results subject to change when products are released in market".
 28. Ascend 950DT figures are from the Atlas 950 SuperPoD product-spec table on [Ascend Community](https://www.hiascend.com/en/hardware/cluster?tag=950) (read 2026-08-10): `114.1 / 58.8 / 31.1` PFLOPS @ `mxFP4` / `mxFP8/HiF8` / `FP16/BF16` for **64×** Ascend 950DT, divided by 64 → **1783 / 919 / 486**. Do not mix with the 1024-card SuperPoD totals on the Chinese page (those give ~1953 / 977 mxFP4/mxFP8 and no bf16). The `fp8` column is Huawei's single published `mxFP8/HiF8` rate; [HiF8](https://arxiv.org/abs/2409.16626) is tapered-precision, not OCP E4M3/E5M2, so the chapter's `e`/`m` dtype decoder does not apply to it. Unpublished columns are `X`.
 29. H200 NVL is the PCIe card version of the H200: the same chip and the same 141GB of HBM3e at 4.8TBps as the H200 SXM, but with a 600W power limit instead of 700W, and NVIDIA rates its compute about 16% lower. The `tf32`, `fp16`, `bf16`, `fp8` and `int8` columns are half of the 835 / 1671 / 1671 / 3341 / 3341 that NVIDIA publishes with sparsity, rounded down like the H200 SXM row. Its NVLink connects only 2 or 4 cards through a bridge, at 900GBps per GPU, and GPUs in different bridge groups talk over PCIe Gen5 at 128GBps - unlike the H200 SXM, where NVSwitch connects all 8 GPUs of the node. See [NVIDIA H200 specifications](https://www.nvidia.com/en-us/data-center/h200/).
 30. Intel GPU D270 (code-named Crescent Island) is the first product in Intel's Xe3P-based GPU D-series - an inference-only data-center accelerator (32 Xe3P cores, 256 XMX matrix engines, 32MB L2), announced at OCP 2026 (2026-10-12) with customer sampling in H2-2026. The Xe3P XMX natively supports the full precision ladder - FP64, FP32, TF32, FP16, BF16, dual-format FP8 (E4M3/E5M2), FP4, the OCP MX formats (MXFP4/MXFP8) and int8/int4 - so the `?` cells here mean "supported, rate unpublished", not "unsupported". Intel's publicly published compute figure is `1.3 PFLOPS` of **dense** FP8 (no structured sparsity), hence `fp8` 1300. Intel's product spec also gives **dense** `mxfp4` = 2622 TFLOPS (2x FP8) and vector `fp32` = 20.5 TFLOPS (vector FP64 is 10.2, which has no column here); these two are official Intel figures but are not yet on any public page, so they carry no source link - they are vendor specs, not estimates. Every other supported format (`tf32`, `fp16`, `bf16`, `int8`) stays `?` until Intel publishes official rates (no estimates are carried in the table). `fp6` is `X` (absent from Intel's format list) and `nvfp4` is `X` because the part implements the OCP microscaling fp4 (`mxfp4`), not NVIDIA's nvfp4. See [Intel GPU D-series](#intel-gpu-d-series-crescent-island), [Intel newsroom](https://www.intel.com/content/www/us/en/newsroom/news/artificial-intelligence/intel-accelerates-open-infrastructure-agentic-ai-era.html), [Tom's Hardware](https://www.tomshardware.com/tech-industry/artificial-intelligence/intels-crescent-island-ai-accelerator-officially-powers-new-gpu-d-series-products-chip-delivers-1-3-peak-pflops-of-fp8-compute-and-1-5-tb-s-of-memory-bandwidth) (all read 2026-10-15).
+31. [AWS Trainium3 architecture documentation](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/platforms/arch/neuron-hardware/trainium3.html). The `fp8` cell is MXFP8, which runs in "quad performance mode"; plain FP8 runs in "double performance mode", for which AWS gives no figure. `int8` and `fp6` aren't published.
 General notes:
 
 * int8 is measured in TeraOperations as it's not a floating operation.
@@ -556,14 +558,18 @@ Here are the memory specs for the recent high end accelerators (some aren't GA y
 
 | Accelerator           | Memory<br>(GB) | Type  | Peak<br>Bandwidth<br>(TBps) |
 | :-------------------- | -------------: | :---- | --------------------------: |
+| NVIDIA Rubin SXM      |            288 | HBM4  |                       19.20 |
 | AMD MI355X            |            288 | HBM3e |                        8.00 |
 | AMD MI350X            |            288 | HBM3e |                        8.00 |
 | NVIDIA GB300 SXM      |            279 | HBM3e |                        8.00 |
 | NVIDIA B300 SXM       |            270 | HBM3e |                        7.70 |
 | AMD MI325X            |            256 | HBM3e |                        6.00 |
+| NVIDIA Rubin HGX      |            252 | HBM4  |                       16.00 |
+| Google TPU v7x        |            192 | ?     |                        7.38 |
 | AMD MI300X            |            192 | HBM3  |                        5.30 |
 | NVIDIA GB200 SXM      |            186 | HBM3e |                        8.00 |
 | NVIDIA B200 SXM       |            180 | HBM3e |                        7.70 |
+| AWS Trainium3         |            144 | HBM3e |                        4.90 |
 | NVIDIA GH200 SXM (2)  |            144 | HBM3e |                        4.90 |
 | NVIDIA H200 SXM       |            141 | HBM3e |                        4.80 |
 | NVIDIA H200 NVL       |            141 | HBM3e |                        4.80 |
@@ -579,10 +585,11 @@ Here are the memory specs for the recent high end accelerators (some aren't GA y
 | NVIDIA H100 PCIe      |             80 | HBM3  |                        2.00 |
 | NVIDIA A100 PCIe      |             80 | HBM2e |                        1.94 |
 | NVIDIA L40S           |             48 | GDDR6 |                        0.86 |
+| Google TPU v6e        |             32 | ?     |                        1.64 |
 | Google TPU v4         |             32 | HBM2  |                        1.20 |
 | Google TPU v5e        |             16 | HBM2  |                        0.82 |
 
-NVIDIA's B200, B300, GB200 and GB300 rows are its per-GPU platform figures, which the 192-versus-180 explanation above suggests are net of reserved memory. The TPU v5p row is net too: Google lists 95GiB usable out of 96GiB physical. The other rows are the vendors' headline capacities.
+NVIDIA's B200, B300, GB200 and GB300 rows are its per-GPU platform figures, which the 192-versus-180 explanation above suggests are net of reserved memory. The TPU v5p row is net too: Google lists 95GiB usable out of 96GiB physical. The TPU v7x and v6e rows are physical: Google lists them that way, and v6e has 31.25GiB usable. The other rows are the vendors' headline capacities.
 
 **Announced, availability not confirmed:**
 
@@ -590,7 +597,6 @@ NVIDIA's B200, B300, GB200 and GB300 rows are its per-GPU platform figures, whic
 | :-------------------- | -------------: | :------ | --------------------------: |
 | Intel GPU D270        |            480 | LPDDR5X |                        1.50 |
 | AMD MI455X            |            432 | HBM4    |                       23.30 |
-| NVIDIA Rubin SXM      |            288 | HBM4    |                       19.20 |
 | Huawei Ascend 950DT   |             96 | ?       |                        4.00 |
 
 
@@ -601,6 +607,10 @@ Notes:
 * The listed sizes preserve vendor-published `GB` labels. As of 2026-07-29, NVIDIA's [HGX AI Factory components](https://docs.nvidia.com/enterprise-reference-architectures/hgx-ai-factory/latest/components.html) page lists B200 at 180GB, and its [MIG table](https://www.nvidia.com/en-gb/technologies/multi-instance-gpu/) lists B200 at 180GB and GB200 at 186GB. NVIDIA's [OpenFold2 support matrix](https://docs.nvidia.com/nim/bionemo/openfold2/2.0.0/support-matrix.html) instead lists B200 at 192GB without explaining whether the discrepancy reflects physical, usable, reserved, or differently reported capacity. This table follows the hardware and platform values; the possible physical-capacity explanation above is inferred from arithmetic, not a documented NVIDIA specification.
 
 * The `NVIDIA Rubin SXM` row is the standard Rubin GPU (the `288`GB HBM4 part, sometimes called `R200`). `19.20 TBps` is NVIDIA's current per-GPU figure on the [Vera Rubin NVL72](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/) spec page - `288 GB HBM4 | 19.2 TB/s` in the single-GPU column - cut from an earlier `22` target. Rubin CPX (a separate monolithic prefill GPU; NVIDIA officially lists only `128GB GDDR7` and `30` PFLOPS NVFP4, no per-GPU bandwidth) and the later Rubin Ultra (HBM4e) are distinct parts with their own memory, not covered by this row.
+
+* The `NVIDIA Rubin HGX` row is the Rubin GPU of 8-GPU HGX Rubin NVL8 nodes: AWS's [P7-Rubin](https://aws.amazon.com/ec2/instance-types/p7/) gives 252GB at up to 16TBps per GPU. NVIDIA's [HGX page](https://www.nvidia.com/en-us/data-center/hgx/) agrees in its node totals, 2TB and 130TBps for 8 GPUs, though its per-GPU line gives 288GB at 22TBps.
+
+* `AWS Trainium3` is from the [Trainium3 architecture documentation](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/platforms/arch/neuron-hardware/trainium3.html). `Google TPU v7x` and `Google TPU v6e` are from the [TPU7x](https://docs.cloud.google.com/tpu/docs/tpu7x) and [v6e](https://docs.cloud.google.com/tpu/docs/v6e) documentation, which don't name the HBM generation, hence `?`.
 
 * I didn't include `NVIDIA H100 dual NVL` as it's 2x H100 GPUs with 14GiB memory extra per chip and slightly faster memory (3.9TBps vs 3.35TBps) - but it would have an unfair advantage in the above table as everything else is per-chip. (I guess AMD250 is also 2 GCDs, but they aren't very competitive anyway and will soon be displaced from this table by newer offerings)
 
@@ -887,13 +897,13 @@ The Tensor Core Clock column is the clock at which the matrix units - NVIDIA's T
 | NVIDIA A100 SXM  |                1410 |                    1410 | 7; GPU Boost Clock                              |
 | NVIDIA A100 PCIe |                1410 |                    1410 | 7; GPU Boost Clock                              |
 | NVIDIA H200 NVL  |       not disclosed |           not disclosed | 13                                              |
+| NVIDIA Rubin GPU |       not disclosed |           not disclosed | 9                                               |
 
 **Announced, availability not confirmed:**
 
 | Accelerator      | Compute Clock (MHz) | Tensor Core Clock (MHz) | Notes                                           |
 | :--------------- | ------------------: | ----------------------: | :---------------------------------------------- |
 | AMD MI455X       |                2400 |                    2400 | 2; Peak Engine Clock                            |
-| NVIDIA Rubin GPU |       not disclosed |           not disclosed | 9                                               |
 
 Notes:
 
@@ -969,7 +979,9 @@ The table is sorted by **Power spec (W)**, highest first, followed by `N/A` entr
 | NVIDIA L40S           |               350 | maximum power consumption   | 16                       |
 | NVIDIA A100 PCIe      |               300 | maximum TDP                 | 15                       |
 | AWS Trainium2 / Ultra |               N/A |                             | 18                       |
+| AWS Trainium3         |               N/A |                             | 22                       |
 | Google TPUs           |               N/A |                             | 20                       |
+| NVIDIA Rubin GPU      |               N/A |                             | 19                       |
 
 **Announced, availability not confirmed:**
 
@@ -977,7 +989,6 @@ The table is sorted by **Power spec (W)**, highest first, followed by `N/A` entr
 | :-------------------- | ----------------: | :-------------------------- | :----------------------- |
 | Intel GPU D270        |               350 | power envelope              | 21                       |
 | AMD MI455X            |               N/A |                             | 17                       |
-| NVIDIA Rubin GPU      |               N/A |                             | 19                       |
 
 Notes:
 
@@ -1002,6 +1013,7 @@ Notes:
 19. [NVIDIA Vera Rubin NVL72 specifications](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/)
 20. Google doesn't publish power consumption specs for recent TPUs, the older ones can be found [here](https://en.wikipedia.org/wiki/Tensor_Processing_Unit#Products)
 21. Intel GPU D270 (Crescent Island) - Intel specifies a 350W air-cooled PCIe 5.0 x16 design. See [note 30 in the TFLOPS table](#tflops-comparison-table) for sources.
+22. [AWS Trainium3 architecture documentation](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/platforms/arch/neuron-hardware/trainium3.html)
 
 
 #### Supplying power to your own cards
@@ -1040,7 +1052,7 @@ For NVIDIA GPUs to check if your GPU gets throttled down, run `nvidia-smi -q -d 
 Most common accelerators that can be either rented on compute clouds or purchased:
 
 NVIDIA:
-- [Vera Rubin NVL72](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/) -- the 72 GPUs supernode at NVLink speed with Grace Rubin - 36x blocks of 2x Rubin GPU + Vera CPU
+- [Vera Rubin NVL72](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/) -- the 72 GPUs supernode at NVLink speed with Vera Rubin - 36x blocks of 2x Rubin GPU + Vera CPU
 - [GB300 NVL72](https://www.nvidia.com/en-us/data-center/gb300-nvl72/) - the 72 GPUs supernode at NVLink speed with Blackwell Ultra GPUs (Grace Blackwell Ultra - 36x blocks of 2x Blackwell Ultra GPU + Grace CPU)
 - [GB200 NVL72](https://www.nvidia.com/en-us/data-center/gb200-nvl72/) - the 72 GPUs supernode at NVLink speed with Blackwell GPUs. (Grace Blackwell - 36 superchips, each 2 Blackwell GPUs + a Grace CPU)
 - [B300](https://www.nvidia.com/en-us/data-center/hgx/) - NVIDIA publishes official HGX B300 platform specs and lists it as shipping, as of 2026-07-31:
@@ -1055,7 +1067,7 @@ NVIDIA:
 - [A100](https://www.nvidia.com/en-us/data-center/a100/#specifications) - huge availability, but already getting outdated. But given the much lower cost than H100 this is still a great GPU.
 
 AMD:
-- [MI455X](https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html) ~= Rubin, a little above it on the published numbers - but those are AMD Performance Labs projections carrying "Results subject to change when products are released in market", and it isn't purchasable as of 2026-07-31. See the [TFLOPS](#tflops) and [memory](#accelerator-memory-size-and-speed) tables, where it sits in the `Announced, availability not confirmed` half
+- [MI455X](https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html) ~= Rubin, a little above it on AMD's projected numbers, and not generally available as of 2026-12. See the [TFLOPS](#tflops) and [memory](#accelerator-memory-size-and-speed) tables, where it sits in the `Announced, availability not confirmed` half
 - [MI355X](https://www.amd.com/en/products/accelerators/instinct/mi350/mi355x.html) ~= B200 - just starting to emerge, mainly on Tier-2 clouds
 - [MI350X](https://www.amd.com/en/products/accelerators/instinct/mi350/mi350x.html) ~= B200 - the same silicon as MI355X, air-cooled at 1000W and 2200MHz; rentable on demand on Tier-2 clouds as of 2026-10-07
 - [MI325X](https://www.amd.com/en/products/accelerators/instinct/mi300/mi325x.html) ~= H200 - available mainly on Tier-2 clouds
@@ -1070,17 +1082,18 @@ Intel:
 - [Gaudi2](https://habana.ai/products/gaudi2/) somewhere between A100 and H100 theoretical TFLOPS-wise [spec](https://docs.habana.ai/en/latest/Gaudi_Overview/Gaudi_Architecture.html) - available on Intel cloud. AWS has the older Gaudi1 via [DL1 instances](https://aws.amazon.com/ec2/instance-types/dl1/). It's also available on-premises implementations via Supermicro and WiWynn.
 
 Amazon:
+- [Trainium3](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/platforms/arch/neuron-hardware/trainium3.html) - 671TFLOPS bf16 and 144GB HBM3e per chip - available on AWS since 2025-12
 - [Trainium2](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/arch/neuron-hardware/trainium2.html) < H100 - available on AWS (works via PyTorch XLA)
 
 
 Google:
-- [TPU7x](https://docs.cloud.google.com/tpu/docs/tpu7x) (Ironwood) - 2307TFLOPS bf16 and 192GB HBM per chip, in 4-chip VMs up to a 9216-chip pod. Rent-only on GCP, like every TPU generation
+- [TPU7x](https://docs.cloud.google.com/tpu/docs/tpu7x) (Ironwood) - 2307TFLOPS bf16 and 192GB HBM per chip, in 4-chip VMs up to a 9216-chip pod. Rented on GCP
 - [TPU v6e](https://docs.cloud.google.com/tpu/docs/v6e) (Trillium) and [TPU v5p](https://docs.cloud.google.com/tpu/docs/v5p) - the previous two generations, both still offered
 
 
 SambaNova:
 - [SN40L](https://sambanova.ai/products/rdu-ai-chips) - fourth-generation RDU, 16 per SambaRack; inference-oriented rather than a training part
-- [SN50](https://sambanova.ai/blog/introducing-the-sn50-rdu-purpose-built-for-agentic-inference) - fifth generation, announced Feb-2026, "will start shipping to customers in the second half of 2026"
+- [SN50](https://sambanova.ai/blog/introducing-the-sn50-rdu-purpose-built-for-agentic-inference) - fifth generation, announced Feb-2026, [orderable through Supermicro](https://sambanova.ai/blog/supermicro-will-build-and-sell-sambanova-powered-inference-systems) since 2026-11
 
 
 ### Cerebras on-premises clusters
@@ -1094,7 +1107,7 @@ SambaNova:
 
 These can be only used via clouds:
 
-Google [TPUs](https://cloud.google.com/tpu), [specs](https://docs.cloud.google.com/tpu/docs/system-architecture-tpu-vm) - lock-in, can't switch to another vendor like NVIDIA -> AMD
+Google [TPUs](https://cloud.google.com/tpu), [specs](https://docs.cloud.google.com/tpu/docs/system-architecture-tpu-vm) - lock-in, can't switch to another vendor like NVIDIA -> AMD. Google now also [lets customers deploy TPUs in their own data centers](https://blog.google/innovation-and-ai/infrastructure-and-cloud/global-network/tpu-8i-max-and-8tx/), which keeps the lock-in.
 
 Recent architecture specs:
 - [v7x](https://docs.cloud.google.com/tpu/docs/tpu7x)
@@ -1211,7 +1224,7 @@ AWS-specific vocabulary:
 
 A `trn2.48xlarge` instance holds 16 Trainium2 chips, and an UltraServer extends NeuronLink across "64 Trainium2 chips across four Trn2 instances". Memory pooling spans "Up to 64 chips", against 16 for the previous generation.
 
-You program it through the Neuron SDK and PyTorch XLA rather than CUDA, which is the main porting cost. AWS publishes no per-link rate or link count, only the 1.28TBps aggregate, so peer-to-peer bandwidth can't be derived - see [the intra-node tables](../../network/README.md#all-to-all-bandwidth).
+You program it through the Neuron SDK, with PyTorch via PyTorch XLA or the native [TorchNeuron](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/torch/about-pytorch-neuron.html) backend (beta, AWS's recommended path for new work), rather than CUDA, which is the main porting cost. AWS publishes no per-link rate or link count, only the 1.28TBps aggregate, so peer-to-peer bandwidth can't be derived - see [the intra-node tables](../../network/README.md#all-to-all-bandwidth).
 
 Specs: [Trainium2](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/arch/neuron-hardware/trainium2.html), [Trn2 instances](https://aws.amazon.com/ec2/instance-types/trn2/).
 
@@ -1224,7 +1237,7 @@ TPU-specific vocabulary:
 
 TPU7x (Ironwood) per chip: 192GB HBM at "approximately 7.37 TB/s", 2307TFLOPS bf16 and 4614TFLOPS fp8, and a "Bidirectional inter-chip interconnect (ICI) bandwidth per chip (GBps)" of 1200. The torus carries "bi-directional bandwidth of 200 GBps per axis", which is consistent with 1200 total across six neighbors. A VM is always 4 chips, and a pod reaches "a 9,216-chip footprint".
 
-The catch isn't performance, it is lock-in: TPUs are rent-only on GCP and the software path is XLA, so a codebase that reaches for custom CUDA kernels doesn't move over for free.
+The catch isn't performance, it is lock-in: TPUs come only from Google, on GCP or in your own data center. [TorchTPU](https://pytorch.org/blog/introducing-torchtpu/) runs PyTorch on them natively, compiling through XLA, but custom CUDA kernels don't move over.
 
 Specs: [TPU7x](https://docs.cloud.google.com/tpu/docs/tpu7x), [TPU system architecture](https://docs.cloud.google.com/tpu/docs/system-architecture-tpu-vm).
 
@@ -1266,7 +1279,7 @@ SambaNova-specific vocabulary:
 - SambaRack - the rack; "The combination of 16 SN40L RDUs creates a single, high-performance rack"
 - three-tier memory - HBM plus large-capacity memory plus SRAM, so that "Models residing in HBM and SRAM can be hot swapped in milliseconds"
 
-SN50 was announced in February 2026 as the fifth generation and "will start shipping to customers in the second half of 2026", so SN40L is what you can actually deploy today. A SambaRack SN50 combines 16 chips for "five times more compute per accelerator and four times more network bandwidth", scales "up to 256 chips across multiple racks", and targets models "up to 10 trillion parameters in size" at context lengths "up to 10 million tokens".
+SN50 was announced in February 2026 as the fifth generation and can be [ordered through Supermicro](https://sambanova.ai/blog/supermicro-will-build-and-sell-sambanova-powered-inference-systems) since 2026-11. A SambaRack SN50 combines 16 chips for "five times more compute per accelerator and four times more network bandwidth", scales "up to 256 chips across multiple racks", and targets models "up to 10 trillion parameters in size" at context lengths "up to 10 million tokens".
 
 The three-tier memory and millisecond model swapping are the genuinely different idea here - it is aimed at serving many models from one machine, which is a different problem from the one the rest of this chapter optimises for. Don't read SambaNova's throughput comparisons against B200 as training numbers; they are agentic-inference numbers.
 
@@ -1287,10 +1300,7 @@ AMD GPUs run on [ROCm](https://www.amd.com/en/products/software/rocm.html) - not
 
 ### Intel Gaudi
 
-The API is via [Habana SynapseAI® SDK](https://habana.ai/intel-gaudi-software/) which supports PyTorch and TensorFlow.
-
-Useful integrations:
-- [HF Optimum Habana](https://github.com/huggingface/optimum-habana) which also includes - [DeepSpeed](https://github.com/deepspeedai/DeepSpeed) integration.
+The API is via [Intel Gaudi software](https://docs.habana.ai/en/latest/) (formerly SynapseAI), which supports PyTorch, [DeepSpeed](https://github.com/deepspeedai/DeepSpeed), and vLLM through the [vllm-gaudi](https://github.com/vllm-project/vllm-gaudi) plugin. [HF Optimum Habana](https://github.com/huggingface/optimum-habana) is no longer officially supported since 2026-10-31.
 
 
 
