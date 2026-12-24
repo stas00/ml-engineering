@@ -1776,7 +1776,7 @@ Now, when NCCL is initialized, it will look for a `libnccl-net.so` library and d
 
 On EFA that plugin is [aws-ofi-nccl](https://github.com/aws/aws-ofi-nccl). NCCL has no transport for that NIC, so it cannot run over EFA without the plugin.
 
-For more information about dynamic library loading see [this section](https://github.com/stas00/the-art-of-debugging/tree/master/compiled-programs#shared-libraries-ldsoconf-nm-unresolved-symbols-ldd-ld_library_path-ld_preload).
+For more information about dynamic library loading see [this section](https://github.com/stas00/the-art-of-debugging/tree/master/compiled-programs#debugging-shared-libraries-and-symbol-resolution).
 
 ### Other collective libraries
 

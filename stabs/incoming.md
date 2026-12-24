@@ -196,7 +196,7 @@ mpibind for Python enables the use of the mpibind algorithm in arbitrary Python 
 - Training hanging detection tool:
 
 This is to expand:
-https://github.com/stas00/ml-engineering/tree/master/fault-tolerance#is-job-hanging-watchdog
+https://github.com/stas00/ml-engineering/tree/master/training/fault-tolerance#is-job-hanging-watchdog
 
 
 notes from Adam:
