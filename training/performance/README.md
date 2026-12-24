@@ -633,10 +633,12 @@ Environment variable `PYTORCH_ALLOC_CONF` comes to help and allows you to replac
 
 [Memory fragmentation](#memory-fragmentation) above is about PyTorch's caching allocator for accelerator memory, and [pinned CPU memory](#pinned-cpu-memory-is-rounded-up-to-a-power-of-2) below about its caching allocator for pinned CPU memory. Most other host memory - CPU tensors that aren't pinned, numpy arrays, the temporary buffers of the `DataLoader` workers - comes from the C library's allocator, which on x86-64 Linux is glibc's `malloc` unless you replace it. The exception is the shared memory through which the `DataLoader` workers pass each batch to the main process: it doesn't come from `malloc`.
 
-The [PyTorch tuning guide](https://docs.pytorch.org/tutorials/recipes/recipes/tuning_guide.html#switch-memory-allocator) suggests replacing glibc's `malloc` with one of two allocators:
+This section benchmarks 4 replacements for glibc's `malloc`:
 
-1. jemalloc: built for fragmentation avoidance and many threads allocating at once.
-2. TCMalloc: keeps freed memory in caches, so a later allocation can avoid a system call. The guide links Google's TCMalloc; Ubuntu packages the older gperftools TCMalloc.
+1. [jemalloc](https://github.com/jemalloc/jemalloc): built to limit fragmentation and to scale across many threads.
+2. [gperftools TCMalloc](https://github.com/gperftools/gperftools): serves small allocations from a per-thread cache, without a lock when the cache holds a free block of the right size.
+3. [Google TCMalloc](https://github.com/google/tcmalloc): Google's current TCMalloc, which shares its origin with gperftools TCMalloc but is a separate project.
+4. [mimalloc](https://github.com/microsoft/mimalloc): Microsoft's allocator, which keeps many small lists of free blocks to reduce fragmentation and spread out contention between threads.
 
 #### Installing and preloading jemalloc
 
@@ -707,7 +709,7 @@ Google's TCMalloc keeps a cache per logical CPU only if it can register the kern
 
 #### Installing and preloading mimalloc
 
-[mimalloc](https://github.com/microsoft/mimalloc) is Microsoft's allocator. The tables below use mimalloc 3.7.3, built from source:
+The tables below use mimalloc 3.7.3, built from source:
 
 ```bash
 git clone --branch v3.7.3 --depth 1 https://github.com/microsoft/mimalloc
