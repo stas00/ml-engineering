@@ -705,9 +705,27 @@ LD_PRELOAD=$PWD/tcmalloc/bazel-bin/preload/libtcmalloc_google.so python train.py
 
 Google's TCMalloc keeps a cache per logical CPU only if it can register the kernel's restartable sequences (rseq) itself. glibc 2.35 and newer registers them first, so TCMalloc falls back to per-thread caches unless `GLIBC_TUNABLES=glibc.pthread.rseq=0` leaves rseq to it ([tcmalloc issue 144](https://github.com/google/tcmalloc/issues/144)). The tables below use the default, per-thread mode.
 
+#### Installing and preloading mimalloc
+
+[mimalloc](https://github.com/microsoft/mimalloc) is Microsoft's allocator. The tables below use mimalloc 3.7.3, built from source:
+
+```bash
+git clone --branch v3.7.3 --depth 1 https://github.com/microsoft/mimalloc
+cmake -S mimalloc -B mimalloc/build -DCMAKE_BUILD_TYPE=Release
+cmake --build mimalloc/build -j
+LD_PRELOAD=$PWD/mimalloc/build/libmimalloc.so python train.py
+```
+
+Ubuntu 24.04 packages the older mimalloc 2.1.2, which by default returns freed memory to the operating system after 10ms. `MIMALLOC_PURGE_DELAY=-1` turns that off:
+
+```bash
+sudo apt install libmimalloc2.0
+LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libmimalloc.so.2 MIMALLOC_PURGE_DELAY=-1 python train.py
+```
+
 #### Benchmark setup
 
-Three benchmarks were each run under glibc, jemalloc, jemalloc with decay off, gperftools TCMalloc and Google TCMalloc:
+Three benchmarks were each run under glibc, jemalloc, jemalloc with decay off, gperftools TCMalloc, Google TCMalloc and mimalloc:
 
 1. `DataLoader`, no GPU: 12 workers. Each worker decompresses a synthetic image to 2.1MB, crops it to 768x768, flips every other one and converts it to float32. 64 images make a batch, and the main process sums each batch. 200 batches.
 2. Eager GPU work on 1 GPU, with many small ops. Each run is the median of 3 timed passes after a warmup:
@@ -717,11 +735,13 @@ Three benchmarks were each run under glibc, jemalloc, jemalloc with decay off, g
 
 The benchmarks: [loader-bench.py](benchmarks/host-allocator/loader-bench.py), [launch-bench.py](benchmarks/host-allocator/launch-bench.py) for both eager GPU runs, and [offload-bench.py](benchmarks/host-allocator/offload-bench.py).
 
-The benchmarks ran on two x86_64 CPU types, Intel Xeon Platinum 8488C and 8559C. Both nodes ran Ubuntu 24.04 with glibc 2.39, jemalloc 5.3.0, gperftools TCMalloc 2.15 and Google TCMalloc at commit `e3ad930`.
+Every test node has two CPU sockets, each one NUMA node. Every benchmark process in the tables below was bound to one socket's CPU cores, as [NUMA affinity](#numa-affinity) recommends: the `DataLoader` and eager benchmarks to GPU 0's socket, and each rank of the training step to its own GPU's. Memory used the default policy, which prefers the NUMA node where a page is first touched. [What NUMA binding is worth](#what-numa-binding-is-worth) compares bound and unbound runs.
+
+The benchmarks ran on two x86_64 CPU types, Intel Xeon Platinum 8488C and 8559C. All the nodes ran Ubuntu 24.04 with glibc 2.39, jemalloc 5.3.0, gperftools TCMalloc 2.15, Google TCMalloc at commit `e3ad930` and mimalloc 3.7.3.
 
 Every allocator ran 3 times per benchmark, 6 times for the training step on the Xeon 8559C, with the allocators interleaved.
 
-The two nodes also have different GPUs, so compare the allocators within one row only. The allocator columns show the median of the runs. The % after each median, computed before rounding, shows how much better (+) or worse (-) the allocator did than glibc, whether the metric is better higher (images/sec) or lower (time, memory, page faults).
+The two CPU types came with different GPUs, so compare the allocators within one row only. The allocator columns show the median of the runs. The % after each median, computed before rounding, shows how much better (+) or worse (-) the allocator did than glibc, whether the metric is better higher (images/sec) or lower (time, memory, page faults).
 
 #### `DataLoader` results
 
@@ -729,61 +749,61 @@ In this table:
 
 - images/sec: over the last 190 of the 200 batches, worker shutdown included.
 - workers' kernel CPU: the time the CPU spent in the kernel on behalf of the 12 workers, summed over the whole run, warmup included; it includes handling the page faults.
-- workers' page faults: the 12 workers' page faults, summed over the whole run.
+- workers' page faults: the 12 workers' minor page faults, summed over the whole run.
 - peak worker memory: the highest peak resident memory of any worker.
 
-| Metric                         | CPU        | glibc |      jemalloc | jemalloc,<br>decay off | gperftools<br>TCMalloc | Google<br>TCMalloc |
-| :----------------------------- | :--------- | ----: | ------------: | ---------------------: | ---------------------: | -----------------: |
-| images/sec                     | Xeon 8488C |   589 |   583 (-1.0%) |            594 (+0.8%) |            602 (+2.2%) |        592 (+0.4%) |
-|                                | Xeon 8559C |   574 |   563 (-2.0%) |            595 (+3.6%) |            594 (+3.5%) |        602 (+4.7%) |
-| workers' kernel CPU, secs      | Xeon 8488C |  56.3 |  59.7 (-6.2%) |          42.2 (+24.9%) |          41.5 (+26.3%) |      41.3 (+26.6%) |
-|                                | Xeon 8559C |  64.6 |  66.8 (-3.4%) |          49.1 (+24.1%) |          49.0 (+24.1%) |      49.3 (+23.7%) |
-| workers' page faults, millions | Xeon 8488C |  29.5 | 33.0 (-12.1%) |          26.4 (+10.4%) |          25.2 (+14.4%) |      24.7 (+16.2%) |
-|                                | Xeon 8559C |  29.4 | 34.2 (-16.3%) |          26.4 (+10.3%) |          26.2 (+10.9%) |      25.6 (+13.0%) |
-| peak worker memory, MiB        | Xeon 8488C |  1687 |  1688 (-0.1%) |           1698 (-0.7%) |           1692 (-0.3%) |       1710 (-1.4%) |
-|                                | Xeon 8559C |  1694 |  1700 (-0.4%) |           1704 (-0.6%) |           1700 (-0.4%) |       1714 (-1.2%) |
+| Metric                         | CPU        | glibc |      jemalloc | jemalloc,<br>decay off | gperftools<br>TCMalloc | Google<br>TCMalloc |      mimalloc |
+| :----------------------------- | :--------- | ----: | ------------: | ---------------------: | ---------------------: | -----------------: | ------------: |
+| images/sec                     | Xeon 8488C |   564 |   561 (-0.5%) |            579 (+2.6%) |            582 (+3.3%) |        584 (+3.5%) |   583 (+3.4%) |
+|                                | Xeon 8559C |   577 |   572 (-0.8%) |            594 (+2.9%) |            606 (+5.1%) |        596 (+3.2%) |   601 (+4.2%) |
+| workers' kernel CPU, secs      | Xeon 8488C |  59.5 |  62.4 (-4.8%) |          43.9 (+26.2%) |          44.0 (+26.0%) |      43.6 (+26.7%) | 43.5 (+27.0%) |
+|                                | Xeon 8559C |  60.9 |  62.8 (-3.3%) |          46.8 (+23.1%) |          44.8 (+26.3%) |      47.0 (+22.8%) | 46.0 (+24.4%) |
+| workers' page faults, millions | Xeon 8488C |  29.6 | 33.1 (-11.8%) |           26.7 (+9.8%) |          25.9 (+12.5%) |      25.1 (+15.3%) | 22.8 (+22.8%) |
+|                                | Xeon 8559C |  29.4 | 33.2 (-13.1%) |           26.6 (+9.7%) |          26.0 (+11.5%) |      25.8 (+12.2%) | 22.7 (+22.8%) |
+| peak worker memory, MiB        | Xeon 8488C |  1688 |  1690 (-0.1%) |           1725 (-2.2%) |           1692 (-0.3%) |       1709 (-1.3%) |  1759 (-4.2%) |
+|                                | Xeon 8559C |  1693 |  1695 (-0.1%) |           1704 (-0.6%) |           1699 (-0.3%) |       1714 (-1.3%) |  1760 (-4.0%) |
 
 Notes:
 
-- jemalloc with decay off and either TCMalloc are clearly better than glibc here, and plain jemalloc is worse.
-- The same three cut the workers' page faults from a median of 29.4-29.5 million under glibc to 24.7-26.4 million. Plain jemalloc raised them to 33.0-34.2 million.
-- Only gperftools TCMalloc's images/sec beat every glibc run on both CPU types.
-- Peak worker memory differed by under 1.5% across allocators.
+- jemalloc with decay off, both TCMallocs and mimalloc are clearly faster than glibc here, and plain jemalloc is slower.
+- mimalloc had the fewest page faults but the most worker memory.
+- In separate unbound runs, Ubuntu's mimalloc 2.1.2 matched 3.7.3's images/sec with `MIMALLOC_PURGE_DELAY=-1`. Without it, 2.1.2 was slower, most of all on the Xeon 8488C.
 
 #### Eager GPU work results
 
-| Metric                 | CPU        | glibc |      jemalloc | jemalloc,<br>decay off | gperftools<br>TCMalloc | Google<br>TCMalloc |
-| :--------------------- | :--------- | ----: | ------------: | ---------------------: | ---------------------: | -----------------: |
-| decode, ms/token       | Xeon 8488C | 17.84 | 17.52 (+1.8%) |          17.28 (+3.2%) |          17.38 (+2.6%) |      17.10 (+4.2%) |
-|                        | Xeon 8559C | 17.54 | 17.11 (+2.5%) |          17.07 (+2.7%) |          17.04 (+2.8%) |      17.43 (+0.6%) |
-| tiny ops, µs/iteration | Xeon 8488C | 138.5 | 133.3 (+3.8%) |          134.0 (+3.2%) |          135.1 (+2.4%) |      139.0 (-0.4%) |
-|                        | Xeon 8559C | 135.2 | 129.3 (+4.3%) |          127.9 (+5.4%) |          130.8 (+3.2%) |      136.3 (-0.8%) |
+| Metric                 | CPU        | glibc |      jemalloc | jemalloc,<br>decay off | gperftools<br>TCMalloc | Google<br>TCMalloc |      mimalloc |
+| :--------------------- | :--------- | ----: | ------------: | ---------------------: | ---------------------: | -----------------: | ------------: |
+| decode, ms/token       | Xeon 8488C | 17.54 | 17.21 (+1.9%) |          17.10 (+2.5%) |          16.94 (+3.4%) |      17.16 (+2.1%) | 16.46 (+6.2%) |
+|                        | Xeon 8559C | 17.06 | 16.60 (+2.7%) |          16.77 (+1.7%) |          16.63 (+2.5%) |      17.44 (-2.2%) | 16.20 (+5.0%) |
+| tiny ops, µs/iteration | Xeon 8488C | 134.1 | 131.2 (+2.1%) |          130.1 (+3.0%) |          131.4 (+2.0%) |      132.7 (+1.0%) | 131.3 (+2.0%) |
+|                        | Xeon 8559C | 129.2 | 124.3 (+3.8%) |          123.7 (+4.2%) |          125.4 (+2.9%) |      132.0 (-2.2%) | 127.2 (+1.5%) |
 
 Notes:
 
-- jemalloc, with or without decay, and gperftools TCMalloc are faster than glibc on both CPU types; Google TCMalloc is not consistently faster.
+- jemalloc (with or without decay), gperftools TCMalloc and mimalloc are faster than glibc on both CPU types; Google TCMalloc is not consistently faster.
+- mimalloc led on decoding; jemalloc with decay off led on the tiny ops.
 
 #### Offloaded-optimizer training step results
 
 In this table, the step time is each rank's median over steps 11-20, and the host memory each rank's peak resident memory, both the largest of the 8 ranks.
 
-| Metric                    | CPU        | glibc |     jemalloc | jemalloc,<br>decay off | gperftools<br>TCMalloc | Google<br>TCMalloc |
-| :------------------------ | :--------- | ----: | -----------: | ---------------------: | ---------------------: | -----------------: |
-| step, ms                  | Xeon 8488C |  8407 | 8285 (+1.4%) |           8389 (+0.2%) |           8186 (+2.6%) |       8299 (+1.3%) |
-|                           | Xeon 8559C |  4807 | 4734 (+1.5%) |           4868 (-1.3%) |           4848 (-0.8%) |       4682 (+2.6%) |
-| host memory per rank, GiB | Xeon 8488C |  20.5 | 20.4 (+0.4%) |           22.3 (-8.8%) |           20.8 (-1.4%) |       21.3 (-3.9%) |
-|                           | Xeon 8559C |  21.1 | 20.9 (+1.0%) |           22.9 (-8.4%) |           22.4 (-6.2%) |       21.7 (-2.8%) |
+| Metric                    | CPU        | glibc |     jemalloc | jemalloc,<br>decay off | gperftools<br>TCMalloc | Google<br>TCMalloc |     mimalloc |
+| :------------------------ | :--------- | ----: | -----------: | ---------------------: | ---------------------: | -----------------: | -----------: |
+| step, ms                  | Xeon 8488C |  7512 | 7508 (+0.1%) |           7521 (-0.1%) |           7526 (-0.2%) |       7503 (+0.1%) | 7492 (+0.3%) |
+|                           | Xeon 8559C |  4405 | 4412 (-0.2%) |            4406 (0.0%) |           4409 (-0.1%) |       4410 (-0.1%) | 4398 (+0.2%) |
+| host memory per rank, GiB | Xeon 8488C |  20.5 | 20.4 (+0.4%) |           22.3 (-8.8%) |           20.8 (-1.4%) |       21.3 (-4.0%) | 20.8 (-1.5%) |
+|                           | Xeon 8559C |  21.1 | 20.9 (+1.0%) |           22.9 (-8.4%) |           22.4 (-6.2%) |       21.6 (-2.4%) | 21.4 (-1.1%) |
 
 Notes:
 
-- The step time hardly depends on the allocator: glibc's own runs varied by 1.5% on the Xeon 8488C and by 12% on the Xeon 8559C.
-- Google TCMalloc crashed or hung in some runs on both CPU types, in both its per-thread and per-CPU modes; no other allocator did.
+- With the ranks bound, the allocator made little difference to the step time. Binding the ranks mattered far more: see [What NUMA binding is worth](#what-numa-binding-is-worth).
+- Google TCMalloc aborted at exit in the bound Xeon 8488C runs, after the step was measured. In separate unbound runs, its per-CPU mode crashed or hung in some runs on both CPU types. The other allocators ran cleanly.
 
 #### Summary of findings
 
-1. The most consistent effect: jemalloc with decay off and both TCMallocs cut the `DataLoader` workers' kernel CPU time by a quarter. Their images/sec gains were smaller, 0.4-4.7%.
-2. The eager GPU benchmarks ran up to 5.4% faster with jemalloc and with gperftools TCMalloc.
-3. The offloaded-optimizer step time stayed within 3% of glibc's, and jemalloc with decay off took 8-9% more host memory per rank.
+1. The most consistent effect: jemalloc with decay off, both TCMallocs and mimalloc cut the `DataLoader` workers' kernel CPU time by about a quarter. Their images/sec gains were smaller, 2.6-5.1%.
+2. In the eager GPU benchmarks, mimalloc cut the time by up to 6.2%, jemalloc with decay off by up to 4.2% and gperftools TCMalloc by up to 3.4%.
+3. With the ranks bound, the allocator made little difference to the offloaded-optimizer step time, while binding each rank to its GPU's socket cut it by 6.6-11.6%. jemalloc with decay off took 8-9% more host memory per rank.
 
 As everywhere else in this book, benchmark your own use case: it should be easy to set an environment variable and see if you get better performance.
 
@@ -1168,6 +1188,43 @@ Now that it's clear that the various compute components are placed in 2 or more 
 The same should apply to networking or any other components that you may have control over.
 
 Practically though in my experience so far if your workload is very light on CPU work this change will make very little difference to the overall performance, but can be quite impactful if a lot of CPU use is done. On the other hand if doing the most efficient thing is easy, even the tiniest improvement is likely to accumulate over long training jobs, so it's worth to implement, IMHO.
+
+### What NUMA binding is worth
+
+These measurements come from the [host allocator benchmarks](#benchmark-setup), on 2-socket nodes where each socket is one NUMA node.
+
+#### Offloaded-optimizer training step
+
+The step does the optimizer's work on the CPU. The table shows the median step time in ms with the 8 ranks unbound, free to run on any CPU core, or each bound to its GPU's socket; the % is how much binding cut the step time:
+
+| Allocator           | Xeon 8488C<br>unbound | Xeon 8488C<br>bound | Xeon 8559C<br>unbound | Xeon 8559C<br>bound |
+| :------------------ | --------------------: | ------------------: | --------------------: | ------------------: |
+| glibc               |                  8410 |       7512 (+10.7%) |                  4941 |       4405 (+10.9%) |
+| jemalloc            |                  8295 |        7508 (+9.5%) |                  4733 |        4412 (+6.8%) |
+| jemalloc, decay off |                  8446 |       7521 (+10.9%) |                  4928 |       4406 (+10.6%) |
+| gperftools TCMalloc |                  8400 |       7526 (+10.4%) |                  4792 |        4409 (+8.0%) |
+| Google TCMalloc     |                  8202 |        7503 (+8.5%) |                  4721 |        4410 (+6.6%) |
+| mimalloc            |                  8404 |       7492 (+10.9%) |                  4977 |       4398 (+11.6%) |
+
+#### `DataLoader` placement
+
+A `DataLoader` worker writes each batch to shared memory, and the main process maps, reads and frees it. If the two run on different sockets, the main process may read each batch from the other socket's memory. Unbound, the scheduler may spread the processes over both sockets, or move them during the run.
+
+The table shows the medians of 6 glibc [`DataLoader` benchmark](#benchmark-setup) runs per placement: unbound; the main process and its workers on the same socket; and the main process on one socket with its workers on the other. Kernel CPU is the time the CPU spent in the kernel on behalf of those processes during loading, warmup included. The % shows how much better (+) or worse (-) each placement did than unbound:
+
+| Metric                          | CPU        | unbound |   same socket |  other socket |
+| :------------------------------ | :--------- | ------: | ------------: | ------------: |
+| images/sec                      | Xeon 8488C |     579 |   567 (-2.0%) |   557 (-3.7%) |
+|                                 | Xeon 8559C |     578 |   580 (+0.3%) |   575 (-0.6%) |
+| main process's kernel CPU, secs | Xeon 8488C |    21.7 | 17.0 (+21.5%) |  23.5 (-8.6%) |
+|                                 | Xeon 8559C |    20.3 | 13.3 (+34.6%) |  20.0 (+1.7%) |
+| workers' kernel CPU, secs       | Xeon 8488C |    60.4 |  59.7 (+1.2%) |  63.3 (-4.8%) |
+|                                 | Xeon 8559C |    63.0 |  60.9 (+3.4%) |  63.9 (-1.5%) |
+
+- Workers on the other socket gave the lowest images/sec on both CPU types.
+- Binding to one socket cut the main process's kernel CPU by a fifth to a third, but didn't help images/sec: on the Xeon 8488C it cost about 2%.
+
+Binding pays off in the training step above. Bind each rank at launch, so its `DataLoader` workers inherit the binding and stay on its socket: see [NUMA process binding](#numa-process-binding).
 
 ### NUMA process binding
 
