@@ -113,65 +113,72 @@ FIGURES = {
             ("ddp, 4 nodes", 1616.25, 0, 5929.04, 683.59, 0, 7543.64, 8117.62),
         ]),
     "tp-sp-megatron": dict(
+        gpu="8xb300",
         title="Tensor parallelism, with and without Megatron-LM's sequence parallelism",
-        subtitle="8x B200, 32 layers of Llama-3.1-8B, tp=8, the tokens per group in one sequence",
+        subtitle="8x B300, 32 layers of Llama-3.1-8B, tp=8, the tokens per group in one sequence",
         label="step", pairs=True,
         rows=[
-            ("tp, 8Ki tokens", 18.92, 17.73, 38.92, 11.55, 0, 57.73, 87.14),
-            ("sp-megatron, 8Ki tokens", 16.14, 17.98, 35.02, 17.96, 0, 51.12, 87.10),
-            ("tp, 16Ki tokens", 37.52, 24.74, 90.51, 12.71, 0, 127.77, 165.50),
-            ("sp-megatron, 16Ki tokens", 32.16, 26.61, 82.04, 25.75, 0, 113.76, 166.55),
-            ("tp, 32Ki tokens", 88.51, 42.98, 215.54, 25.23, 0, 303.58, 372.27),
-            ("sp-megatron, 32Ki tokens", 77.06, 47.46, 202.62, 45.69, 0, 278.79, 372.67),
+            ("tp, 8Ki tokens", 17.49, 17.46, 55.59, 27.22, 0, 73.13, 117.76),
+            ("sp-megatron, 8Ki tokens", 14.77, 17.89, 48.54, 34.33, 0, 63.30, 115.55),
+            ("tp, 16Ki tokens", 34.51, 24.49, 123.42, 30.24, 0, 158.01, 212.65),
+            ("sp-megatron, 16Ki tokens", 28.97, 26.59, 109.40, 45.78, 0, 138.37, 210.76),
+            ("tp, 32Ki tokens", 79.67, 41.11, 293.71, 53.20, 0, 372.61, 467.69),
+            ("sp-megatron, 32Ki tokens", 68.45, 46.66, 268.22, 77.69, 0, 336.54, 460.91),
+            ("tp, 64Ki tokens", 210.44, 70.51, 789.78, 112.09, 0, 998.68, 1182.91),
+            ("sp-megatron, 64Ki tokens", 189.13, 80.11, 739.86, 152.37, 0, 929.83, 1161.05),
         ]),
     "sp-ulysses-cp-rsa": dict(
+        gpu="8xb300",
         title="One sequence split over 8 GPUs: DeepSpeed Ulysses and ring attention",
-        subtitle="8x B200, 32 layers of Llama-3.1-8B, sp=8 or cp=8, one sequence per group",
+        subtitle="8x B300, 32 layers of Llama-3.1-8B, sp=8 or cp=8, one sequence per group",
         label="step", pairs=True,
         rows=[
-            ("sp-ulysses, sequence of 16Ki", 33.00, 4.82, 80.54, 5.72, 0, 113.33, 124.04),
-            ("cp-rsa, sequence of 16Ki", 46.03, 9.60, 98.32, 20.56, 0, 143.54, 174.44),
-            ("sp-ulysses, sequence of 32Ki", 80.08, 8.29, 197.65, 4.49, 0, 276.71, 290.73),
-            ("cp-rsa, sequence of 32Ki", 101.41, 9.18, 230.73, 21.10, 0, 330.20, 362.26),
-            ("sp-ulysses, sequence of 64Ki", 214.41, 11.65, 555.95, 12.06, 0, 769.76, 794.09),
-            ("cp-rsa, sequence of 64Ki", 261.47, 2.69, 613.03, 36.93, 0, 871.12, 912.78),
+            ("sp-ulysses, sequence of 16Ki", 30.11, 4.82, 108.91, 6.68, 0, 139.03, 150.45),
+            ("cp-rsa, sequence of 16Ki", 42.51, 10.03, 135.03, 29.00, 0, 177.22, 216.68),
+            ("sp-ulysses, sequence of 32Ki", 70.50, 6.54, 266.27, 9.34, 0, 336.41, 352.91),
+            ("cp-rsa, sequence of 32Ki", 92.83, 9.94, 314.52, 26.92, 0, 405.43, 444.19),
+            ("sp-ulysses, sequence of 64Ki", 190.78, 9.62, 741.22, 17.46, 0, 931.99, 958.99),
+            ("cp-rsa, sequence of 64Ki", 233.85, 3.55, 829.63, 27.41, 0, 1062.65, 1093.09),
+            ("sp-ulysses, sequence of 128Ki", 580.37, 20.02, 2281.93, 38.36, 0, 2858.68, 2919.42),
+            ("cp-rsa, sequence of 128Ki", 651.06, 14.57, 2425.02, 58.55, 0, 3075.73, 3144.72),
         ]),
     "ep-qwen3-30b-a3b": dict(
+        gpu="8xb300",
         title="Expert parallelism, Qwen3-30B-A3B, with 1 and 2 micro-batches",
-        subtitle="8x B200, 32 layers, ep=8, the tokens per GPU in sequences of half the tokens",
+        subtitle="8x B300, 32 layers, ep=8, the tokens per GPU in sequences of half the tokens",
         label="step", pairs=True,
         rows=[
-            ("4Ki tokens, 1 micro-batch", 33.07, 15.25, 54.87, 14.19, 0, 87.91, 117.36),
-            ("4Ki tokens, 2 micro-batches", 36.31, 4.92, 58.19, 7.98, 0, 94.47, 107.38),
-            ("8Ki tokens, 1 micro-batch", 65.52, 27.91, 118.21, 24.46, 0, 183.46, 236.10),
-            ("8Ki tokens, 2 micro-batches", 68.14, 8.48, 121.82, 13.07, 0, 189.90, 211.75),
-            ("16Ki tokens, 1 micro-batch", 143.82, 49.83, 274.07, 50.55, 0, 417.47, 518.12),
-            ("16Ki tokens, 2 micro-batches", 144.82, 18.59, 276.73, 22.94, 0, 421.25, 462.87),
+            ("32Ki tokens, 1 micro-batch", 311.78, 85.47, 995.62, 189.13, 0, 1307.09, 1581.81),
+            ("32Ki tokens, 2 micro-batches", 307.66, 31.57, 995.82, 79.67, 0, 1303.20, 1413.53),
+            ("64Ki tokens, 1 micro-batch", 805.14, 174.68, 2765.27, 384.63, 0, 3568.35, 4129.72),
+            ("64Ki tokens, 2 micro-batches", 793.22, 64.85, 2760.25, 140.41, 0, 3553.52, 3758.73),
         ]),
     "ep-mixtral-8x7b": dict(
+        gpu="8xb300",
         title="Expert parallelism, Mixtral-8x7B, with 1 and 2 micro-batches",
-        subtitle="8x B200, 32 layers, ep=8, the tokens per GPU in sequences of half the tokens",
+        subtitle="8x B300, 32 layers, ep=8, the tokens per GPU in sequences of half the tokens",
         label="step", pairs=True,
         rows=[
-            ("4Ki tokens, 1 micro-batch", 100.84, 9.20, 222.62, 6.67, 0, 323.08, 339.12),
-            ("4Ki tokens, 2 micro-batches", 103.25, 3.35, 225.48, 4.19, 0, 328.76, 336.15),
-            ("8Ki tokens, 1 micro-batch", 204.98, 15.77, 457.01, 16.54, 0, 660.27, 694.29),
-            ("8Ki tokens, 2 micro-batches", 209.11, 6.64, 464.73, 11.08, 0, 673.45, 691.69),
+            ("32Ki tokens, 1 micro-batch", 879.60, 52.17, 2925.71, 113.48, 0, 3805.13, 3974.50),
+            ("32Ki tokens, 2 micro-batches", 867.79, 26.88, 2890.49, 66.82, 0, 3758.28, 3850.17),
+            ("64Ki tokens, 1 micro-batch", 1935.20, 144.45, 6964.45, 193.37, 0, 8893.15, 9237.29),
+            ("64Ki tokens, 2 micro-batches", 1917.67, 78.29, 6651.18, 132.38, 0, 8561.67, 8779.37),
         ]),
     "ep-1-vs-4-nodes": dict(
+        gpu="8xb300",
         title="Expert parallelism, Qwen3-30B-A3B, over 1 and 4 nodes",
-        subtitle="ep=8 over 1 8x B200 node and ep=32 over 4, from separate jobs, 32 layers, the tokens per GPU in "
-                 "sequences of half the tokens",
+        subtitle="ep=8 over 1 8x B300 node and ep=32 over 4, 32 layers, the tokens per GPU in sequences of half "
+                 "the tokens",
         label="step", pairs=True,
         rows=[
-            ("4Ki tokens, 1 micro-batch, 1 node", 33.07, 15.25, 54.87, 14.19, 0, 87.91, 117.36),
-            ("4Ki tokens, 1 micro-batch, 4 nodes", 33.05, 152.14, 55.07, 151.22, 0, 88.06, 391.41),
-            ("4Ki tokens, 2 micro-batches, 1 node", 36.31, 4.92, 58.19, 7.98, 0, 94.47, 107.38),
-            ("4Ki tokens, 2 micro-batches, 4 nodes", 36.20, 136.36, 57.70, 117.84, 0, 93.83, 348.03),
-            ("8Ki tokens, 1 micro-batch, 1 node", 65.52, 27.91, 118.21, 24.46, 0, 183.46, 236.10),
-            ("8Ki tokens, 1 micro-batch, 4 nodes", 65.65, 291.45, 118.40, 284.93, 0, 183.73, 760.32),
-            ("8Ki tokens, 2 micro-batches, 1 node", 68.14, 8.48, 121.82, 13.07, 0, 189.90, 211.75),
-            ("8Ki tokens, 2 micro-batches, 4 nodes", 68.05, 264.12, 121.66, 219.02, 0, 189.60, 672.77),
+            ("32Ki tokens, 1 micro-batch, 1 node", 311.78, 85.47, 995.62, 189.13, 0, 1307.09, 1581.81),
+            ("32Ki tokens, 1 micro-batch, 4 nodes", 312.09, 546.20, 1002.44, 1008.50, 0, 1315.40, 2868.92),
+            ("32Ki tokens, 2 micro-batches, 1 node", 307.66, 31.57, 995.82, 79.67, 0, 1303.20, 1413.53),
+            ("32Ki tokens, 2 micro-batches, 4 nodes", 308.17, 384.55, 1003.06, 522.12, 0, 1310.91, 2217.74),
+            ("64Ki tokens, 1 micro-batch, 1 node", 805.14, 174.68, 2765.27, 384.63, 0, 3568.35, 4129.72),
+            ("64Ki tokens, 1 micro-batch, 4 nodes", 810.01, 1225.38, 2789.77, 2417.61, 0, 3602.12, 7239.52),
+            ("64Ki tokens, 2 micro-batches, 1 node", 793.22, 64.85, 2760.25, 140.41, 0, 3553.52, 3758.73),
+            ("64Ki tokens, 2 micro-batches, 4 nodes", 799.08, 617.68, 2785.16, 801.07, 0, 3585.86, 5002.59),
         ]),
 }
 
@@ -213,7 +220,7 @@ def draw(name, fig_def, out_dir):
     fig.tight_layout()
     fig.legend(handles=[Patch(color=color, label=label) for i, (label, color) in enumerate(SEGMENTS) if i in used],
                fontsize=7, ncol=len(used), loc="upper center", bbox_to_anchor=(0.5, 0), frameon=False)
-    path = out_dir / f"comm-compute-overlap-{name}-{fig_def.get('gpu', '8xb200')}.png"
+    path = out_dir / f"comm-compute-overlap-{name}-{fig_def.get('gpu', '8xb300')}.png"
     fig.savefig(path, dpi=200, bbox_inches="tight")
     plt.close(fig)
     print(f"saved {path}")
