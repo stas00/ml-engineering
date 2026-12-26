@@ -27,7 +27,6 @@ import shutil
 import sys
 import tempfile
 import unittest
-from distutils.util import strtobool
 from io import StringIO
 from pathlib import Path
 from typing import Iterator, Union
@@ -49,6 +48,16 @@ except Exception:
 
 def is_torch_available():
     return _torch_available
+
+
+def strtobool(value):
+    """`distutils.util.strtobool`, which is gone since Python 3.12"""
+    value = value.lower()
+    if value in ("y", "yes", "t", "true", "on", "1"):
+        return 1
+    if value in ("n", "no", "f", "false", "off", "0"):
+        return 0
+    raise ValueError(f"invalid truth value {value!r}")
 
 
 def parse_flag_from_env(key, default=False):
