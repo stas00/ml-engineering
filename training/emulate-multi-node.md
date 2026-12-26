@@ -247,7 +247,7 @@ pip install -U --target $HOME/nccl-new 'nvidia-nccl-cu13>=2.31'
 LD_PRELOAD=$HOME/nccl-new/nvidia/nccl/lib/libnccl.so.2 python train.py
 ```
 
-It goes into its own directory rather than into the environment because PyTorch pins an exact NCCL version (`nvidia-nccl-cu13==2.29.7` for 2.13.0) and installing over it would put pip's dependency resolver at odds with torch's metadata. `LD_PRELOAD` then makes the dynamic linker resolve NCCL's symbols from the new library before it reaches the one that ships inside the torch wheel.
+It goes into its own directory rather than into the environment because PyTorch pins an exact NCCL version (`nvidia-nccl-cu13==2.29.7` for 2.13.0) and installing over it would put pip's dependency resolver at odds with torch's metadata. [`LD_PRELOAD`](https://github.com/stas00/the-art-of-debugging/tree/master/compiled-programs#ld_preload) then makes the dynamic linker resolve NCCL's symbols from the new library before it reaches the one that ships inside the torch wheel.
 
 Just to make sure run the program once with `NCCL_DEBUG=INFO` and check that the banner says `NCCL version 2.31.2+cuda13.3` or newer. Don't use `torch.cuda.nccl.version()` for this check - it reports the version PyTorch was built against, not the preloaded one that is actually doing the work.
 

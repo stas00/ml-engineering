@@ -648,7 +648,7 @@ On Ubuntu install jemalloc with:
 sudo apt install libjemalloc2
 ```
 
-`LD_PRELOAD` loads a library ahead of all others, so its `malloc` and `free` replace glibc's in the process, in the `DataLoader` workers it forks, and in the ranks a launcher starts with the same environment.
+[`LD_PRELOAD`](https://github.com/stas00/the-art-of-debugging/tree/master/compiled-programs#ld_preload) loads a library ahead of all others, so its `malloc` and `free` replace glibc's in the process, in the `DataLoader` workers it forks, and in the ranks a launcher starts with the same environment.
 
 Thus preload jemalloc when launching the training, here with the x86-64 library path:
 

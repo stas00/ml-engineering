@@ -623,7 +623,7 @@ make -j MPI=0 NCCL_HOME=$PWD/nccl-home
 export LD_LIBRARY_PATH=$NCCL_PIP/lib:$LD_LIBRARY_PATH
 ```
 
-That puts one binary per collective under `build/` - `all_reduce_perf`, `all_gather_perf`, `reduce_scatter_perf`, `alltoall_perf` and others. The `LD_LIBRARY_PATH` line makes them load that same NCCL at run time rather than a system one - check the `NCCL version` line they print. A default run times back-to-back calls, which matches `torch-dist-bench.py`'s default timing, and `-R 2` registers the buffers as a symmetric memory window, which matches `torch-dist-bench.py --sym-mem`.
+That puts one binary per collective under `build/` - `all_reduce_perf`, `all_gather_perf`, `reduce_scatter_perf`, `alltoall_perf` and others. The [`LD_LIBRARY_PATH`](https://github.com/stas00/the-art-of-debugging/tree/master/compiled-programs#ld_library_path) line makes them load that same NCCL at run time rather than a system one - check the `NCCL version` line they print. A default run times back-to-back calls, which matches `torch-dist-bench.py`'s default timing, and `-R 2` registers the buffers as a symmetric memory window, which matches `torch-dist-bench.py --sym-mem`.
 
 ### nvbandwidth
 

@@ -159,7 +159,7 @@ Let's expend on each step in the recipe:
 
    If you don't use `modules` then remove that entry
 
-2. We dump the shell environment variables. This can be crucial since a single env var like `LD_PRELOAD` or `LD_LIBRARY_PATH` could make a huge impact on performance in some environments
+2. We dump the shell environment variables. This can be crucial since a single env var like [`LD_PRELOAD`](https://github.com/stas00/the-art-of-debugging/tree/master/compiled-programs#ld_preload) or [`LD_LIBRARY_PATH`](https://github.com/stas00/the-art-of-debugging/tree/master/compiled-programs#ld_library_path) could make a huge impact on performance in some environments
 
 3. We then dump the python environment packages and their versions - this should work with any virtual python environment like `conda`, `venv` or even if you don't use a virtual environment.
 

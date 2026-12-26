@@ -487,7 +487,7 @@ and now I was able poll it via:
 ```bash
 watch -n 0.5 "curl http://localhost:9400/metrics"
 ```
-by running it in one console, and launching a GPU workload in another console. The last column of the output is the utilization of these metrics (where `1.0 == 100%`).
+by [running it in one console, and launching a GPU workload in another console](https://github.com/stas00/the-art-of-debugging/tree/master/methodology#watch--n-and-multiple-visible-terminals). The last column of the output is the utilization of these metrics (where `1.0 == 100%`).
 
 `etc/dcp-metrics-included.csv` from the repo contains all the available metrics, so you can add more metrics.
 

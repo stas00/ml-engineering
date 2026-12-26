@@ -850,6 +850,8 @@ footnote: while `/scratch` is quite common - the mounted local SSD disk mount po
 
 You can also arrange for the SLURM setup to automatically clean up such folders on job's termination.
 
+To reproduce this failure on demand, see [emulating an almost full disk partition](https://github.com/stas00/the-art-of-debugging/tree/master/methodology#emulating-an-almost-full-disk-partition).
+
 
 ### How to find users whose checkpoints consume a lot of disk space
 

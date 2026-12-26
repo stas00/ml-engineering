@@ -62,7 +62,7 @@ Device  [Model : Revision]    Temp        Power     Partitions      SCLK    MCLK
 
 Oddly it shows no real memory usage - only the percentage, which isn't very practical.
 
-A handy alias to watch updates in real time:
+A handy alias to [watch updates in real time](https://github.com/stas00/the-art-of-debugging/tree/master/methodology#watch--n-and-multiple-visible-terminals):
 ```bash
 alias wr='watch -n 1 rocm-smi'
 ```

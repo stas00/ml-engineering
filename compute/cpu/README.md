@@ -33,7 +33,12 @@ What happens if you have more very active processes than the total number of CPU
 
 But modern cloud offerings typically have 50-100+ CPU-cores so usually there is no problem to have enough cores to go around.
 
-See also [Asynchronous DataLoader](../../training/performance/README.md#asynchronous-dataloader).
+See also:
+
+- [Asynchronous DataLoader](../../training/performance/README.md#asynchronous-dataloader)
+- [`DataLoader` placement](../../training/performance/README.md#dataloader-placement) - the workers on the main process's CPU socket or the other one
+- [Host memory allocator](../../training/performance/README.md#host-memory-allocator) - jemalloc with decay off, TCMalloc and mimalloc cut the workers' kernel CPU time by about a quarter vs glibc's `malloc`
+- [srun's `--cpus-per-task` may need to be explicit](../../orchestration/slurm/performance.md#sruns---cpus-per-task-may-need-to-be-explicit) - under Slurm, without it the program may get just 1 CPU core
 
 
 
@@ -58,6 +63,8 @@ footnote: A [Nebius agentic-RL writeup](https://nebius.com/blog/posts/in-agentic
 
 Some frameworks, like [DeepSpeed](https://www.deepspeed.ai/tutorials/zero-offload/) and [FSDP](https://docs.pytorch.org/docs/stable/fsdp.html) can offload some compute work to CPUs without creating a bottleneck. In which case you'd want additional CPU-cores beyond what you already use.
 
+See also [Offloaded-optimizer training step](../../training/performance/README.md#offloaded-optimizer-training-step): binding each training process to its GPU's CPU socket cut this CPU-heavy step's time by 6.6-11.6%.
+
 
 
 ## NUMA affinity
@@ -71,3 +78,11 @@ See [NUMA affinity](../../training/performance/README.md#numa-affinity).
 [Hyper-Threads](https://en.wikipedia.org/wiki/Hyper-threading) double the CPU cores number, by virtualizing each physical core into 2 virtual ones, allowing 2 threads to use the same CPU core at the same time. Depending on the type of workload this feature may or may not increase the overall performance. Intel, the inventor of this technology, suggests a possible 30% performance increase in some situations.
 
 See also [To enable Hyper-Threads or not](../../orchestration/slurm/performance.md#to-enable-hyper-threads-or-not).
+
+
+
+## Further reading in this book
+
+- [CPU Memory](../cpu-memory/README.md)
+- [Debugging CPU memory OOM](../../debug/pytorch.md#debugging-cpu-memory-oom)
+- [Automatic garbage collection](../../training/performance/README.md#automatic-garbage-collection) - Python's garbage collection can slow one training process and with it the whole job
