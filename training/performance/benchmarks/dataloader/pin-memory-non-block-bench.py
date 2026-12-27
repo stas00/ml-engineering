@@ -51,6 +51,8 @@ for pm in [True, False]:
             batch_size=batch_size,
             pin_memory=pm,
             num_workers=num_workers,
+            # Python 3.14's default forkserver would re-run this script in each worker
+            multiprocessing_context="fork",
         )
         duration = 0
         for i in range(num_runs):

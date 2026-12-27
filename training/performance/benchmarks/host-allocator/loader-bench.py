@@ -59,7 +59,10 @@ ds = Items()
 print(f"allocator: {', '.join(mapped_allocators())}; MALLOC_CONF={os.environ.get('MALLOC_CONF', '')}")
 print(f"torch {torch.__version__}, workers {args.workers}, batch {args.batch_size} x {CROP}x{CROP}x3, {args.batches} batches")
 self0 = usage(resource.RUSAGE_SELF)
-dl = DataLoader(ds, batch_size=args.batch_size, num_workers=args.workers, shuffle=False)
+# fork: Python 3.14's default forkserver would re-run this script in each worker, and RUSAGE_CHILDREN
+# below counts only workers that are this process's children
+dl = DataLoader(ds, batch_size=args.batch_size, num_workers=args.workers, shuffle=False,
+                multiprocessing_context="fork" if args.workers else None)
 times, t0 = [], time.perf_counter()
 start = t0
 for n, batch in enumerate(dl):

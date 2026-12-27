@@ -42,6 +42,8 @@ for num_workers in range(5):
         batch_size=batch_size,
         pin_memory=True,
         num_workers=num_workers,
+        # Python 3.14's default forkserver would re-run this script in each worker
+        multiprocessing_context="fork" if num_workers else None,
     )
     duration = 0
     for i in range(num_runs):
