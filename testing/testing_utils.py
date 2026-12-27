@@ -27,6 +27,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from configparser import ConfigParser
 from io import StringIO
 from pathlib import Path
 from typing import Iterator, Union
@@ -50,30 +51,14 @@ def is_torch_available():
     return _torch_available
 
 
-def strtobool(value):
-    """`distutils.util.strtobool`, which is gone since Python 3.12"""
-    value = value.lower()
-    if value in ("y", "yes", "t", "true", "on", "1"):
-        return 1
-    if value in ("n", "no", "f", "false", "off", "0"):
-        return 0
-    raise ValueError(f"invalid truth value {value!r}")
-
-
 def parse_flag_from_env(key, default=False):
+    value = os.environ.get(key)
+    if value is None:
+        return default
     try:
-        value = os.environ[key]
+        return ConfigParser.BOOLEAN_STATES[value.lower()]
     except KeyError:
-        # KEY isn't set, default to `default`.
-        _value = default
-    else:
-        # KEY is set, convert it to True or False.
-        try:
-            _value = strtobool(value)
-        except ValueError:
-            # More values are supported, but let's keep the message simple.
-            raise ValueError(f"If set, {key} must be yes or no.")
-    return _value
+        raise ValueError(f"If set, {key} must be yes or no.") from None
 
 
 def parse_int_from_env(key, default=None):
