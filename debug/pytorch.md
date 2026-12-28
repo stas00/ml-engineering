@@ -187,10 +187,10 @@ tokenizer.save_pretrained(".")
 I later discovered that gpt2 seems to have a special token `"<|endoftext|>"` stashed at the very end of the vocab, so it gets dropped and code breaks. So I hacked it back in with:
 ```python
 if "gpt2" in mname:
-        new_vocab = { token: i for token, i in vocab.items() if i < vocab_keep_items-1 }
-        new_vocab["<|endoftext|>"] = vocab_keep_items-1
-    else:
-        new_vocab = { token: i for token, i in vocab.items() if i < vocab_keep_items }
+    new_vocab = { token: i for token, i in vocab.items() if i < vocab_keep_items-1 }
+    new_vocab["<|endoftext|>"] = vocab_keep_items-1
+else:
+    new_vocab = { token: i for token, i in vocab.items() if i < vocab_keep_items }
 ```
 
 
@@ -548,7 +548,7 @@ and now as long as this version of HF Transformers is devel-installed (`pip inst
 If you need to load the full model, but only run a few layers, then you can hack the loop over the layers in the model's `forward`. If the original code in `Qwen3MoeModel.forward` was:
 
 ```python
-for decoder_layer in self.layers[: self.config.num_hidden_layers]):
+for decoder_layer in self.layers[: self.config.num_hidden_layers]:
     hidden_states = decoder_layer(...)
 ```
 you can change to:
@@ -589,7 +589,7 @@ In attention `__init__` we set a few flags, let's use `Qwen3MoeAttention`:
 
 and then in `Qwen3MoeAttention.forward`, we replace:
 ```python
-attn_output, attn_weights = attention_interface((self, query_states, ...)
+attn_output, attn_weights = attention_interface(self, query_states, ...)
 ```
 
 (note the `...` - most args were trimmed for this exemplification), with:
