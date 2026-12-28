@@ -801,6 +801,212 @@ Notes:
 - With the ranks bound, the allocator made little difference to the step time. Binding the ranks mattered far more: see [What NUMA binding is worth](#what-numa-binding-is-worth).
 - Google TCMalloc aborted at exit in the bound Xeon 8488C runs, after the step was measured. In separate unbound runs, its per-CPU mode crashed or hung in some runs on both CPU types. The other allocators ran cleanly.
 
+#### Transparent huge pages
+
+Linux can back a process's memory with 2MiB huge pages instead of 4KiB pages: one page fault and one entry in the TLB (translation lookaside buffer, the CPU's cache of address translations) then cover 512 times more memory. Transparent huge pages (THP) do this without any change to the program. One of three settings decides which anonymous memory (the heap and other memory not backed by a file) may get them:
+
+1. `always`: all of it.
+2. `madvise`: only memory the program marks with `madvise(MADV_HUGEPAGE)`.
+3. `never`: none.
+
+To see the setting:
+
+```bash
+cat /sys/kernel/mm/transparent_hugepage/enabled
+```
+
+The bracketed word is the setting in force, e.g. `always [madvise] never`. The test nodes in [Benchmark setup](#benchmark-setup) ran `madvise`, so the allocator tables were measured under `madvise`. Changing the setting takes root:
+
+```bash
+echo always | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
+```
+
+A huge page needs a free 2MiB block of memory. When the page cache (file data the kernel keeps in memory) has filled most of memory and left the free memory in small pieces, the kernel has to compact memory, moving 4KiB pages to free a 2MiB block. A second setting, in `/sys/kernel/mm/transparent_hugepage/defrag`, decides who waits for compaction. Under the kernel's default, `madvise`, which the test nodes also ran, a process waits only for memory it marked with `MADV_HUGEPAGE`; other memory gets 4KiB pages when no huge page is already free.
+
+The three benchmarks of [Benchmark setup](#benchmark-setup) ran under each setting, on a clean host and on a fragmented one. The test nodes run in containers that can't write the setting, so the host stayed at `madvise` and each run set its own:
+
+- `never`: `prctl(PR_SET_THP_DISABLE)` in a launcher, which the process and its children inherit.
+- `always`: a preloaded library that marks with `MADV_HUGEPAGE` every anonymous mapping of 2MiB or more, every `mremap` to 2MiB or more and every growth of the heap, and `GLIBC_TUNABLES=glibc.malloc.hugetlb=1`, with which glibc's `malloc` marks its own heap. Unlike a real `always`, the marked memory waits for compaction, so on the fragmented host the `always` columns show the cost for a program that marks its large mappings.
+- Fragmented host: before each run, sparse scratch files are read into the page cache and every other 4KiB page of them is dropped, until no NUMA node has more than 1GiB free in blocks of 2MiB or more. The benchmarks ran in the order of the tables, `DataLoader` first, so each found memory as the earlier ones left it. A clean host had no fill.
+
+In the tables below, each cell is the median of at least 3 runs on a clean host and at least 6 on the fragmented host. The `never` and `always` cells show in parentheses the change against the `madvise` median with the same allocator, CPU and host condition; + is better and - is worse. In time and memory tables, -100% means twice the `madvise` value.
+
+The `DataLoader` benchmark's images/sec:
+
+| Allocator | CPU | madvise,<br>clean host | never,<br>clean host | always,<br>clean host | madvise,<br>fragmented host | never,<br>fragmented host | always,<br>fragmented host |
+| :-- | :-- | --: | --: | --: | --: | --: | --: |
+| glibc | Xeon 8488C | 571 | 542 (-5.0%) | 574 (+0.6%) | 518 | 537 (+3.6%) | 415 (-19.9%) |
+|  | Xeon 8559C | 581 | 550 (-5.3%) | 579 (-0.3%) | 578 | 548 (-5.2%) | 585 (+1.3%) |
+| jemalloc | Xeon 8488C | 561 | 541 (-3.6%) | 567 (+1.1%) | 485 | 531 (+9.6%) | 447 (-7.7%) |
+|  | Xeon 8559C | 569 | 547 (-3.8%) | 584 (+2.6%) | 556 | 533 (-4.2%) | 573 (+3.0%) |
+| jemalloc,<br>decay off | Xeon 8488C | 582 | 574 (-1.3%) | 588 (+1.0%) | 580 | 572 (-1.4%) | 591 (+1.9%) |
+|  | Xeon 8559C | 592 | 592 (0.0%) | 592 (+0.1%) | 600 | 583 (-2.8%) | 611 (+1.9%) |
+| gperftools<br>TCMalloc | Xeon 8488C | 577 | 578 (+0.2%) | 577 (0.0%) | 584 | 574 (-1.7%) | 585 (+0.2%) |
+|  | Xeon 8559C | 595 | 593 (-0.4%) | 592 (-0.6%) | 599 | 584 (-2.5%) | 609 (+1.6%) |
+| Google<br>TCMalloc | Xeon 8488C | 588 | 574 (-2.2%) | 588 (+0.1%) | 588 | 570 (-3.0%) | 590 (+0.4%) |
+|  | Xeon 8559C | 599 | 591 (-1.3%) | 595 (-0.7%) | 601 | 579 (-3.7%) | 610 (+1.4%) |
+| mimalloc | Xeon 8488C | 581 | 577 (-0.6%) | 579 (-0.2%) | 588 | 572 (-2.7%) | 587 (-0.2%) |
+|  | Xeon 8559C | 591 | 595 (+0.6%) | 604 (+2.2%) | 607 | 590 (-2.9%) | 603 (-0.7%) |
+
+The `DataLoader` workers' kernel CPU time, in seconds:
+
+| Allocator | CPU | madvise,<br>clean host | never,<br>clean host | always,<br>clean host | madvise,<br>fragmented host | never,<br>fragmented host | always,<br>fragmented host |
+| :-- | :-- | --: | --: | --: | --: | --: | --: |
+| glibc | Xeon 8488C | 56.7 | 70.8 (-25.0%) | 51.3 (+9.4%) | 96.8 | 69.7 (+28.0%) | 184.8 (-91.0%) |
+|  | Xeon 8559C | 60.5 | 74.7 (-23.5%) | 58.8 (+2.9%) | 58.8 | 71.8 (-22.1%) | 53.6 (+9.0%) |
+| jemalloc | Xeon 8488C | 60.9 | 71.4 (-17.3%) | 54.6 (+10.3%) | 108.7 | 71.4 (+34.3%) | 179.3 (-64.9%) |
+|  | Xeon 8559C | 64.3 | 76.3 (-18.7%) | 60.0 (+6.6%) | 72.1 | 74.5 (-3.4%) | 57.6 (+20.0%) |
+| jemalloc,<br>decay off | Xeon 8488C | 43.3 | 43.6 (-0.8%) | 41.0 (+5.2%) | 42.7 | 43.5 (-1.7%) | 61.9 (-45.0%) |
+|  | Xeon 8559C | 47.9 | 49.4 (-3.1%) | 50.4 (-5.2%) | 44.0 | 45.9 (-4.4%) | 40.7 (+7.6%) |
+| gperftools<br>TCMalloc | Xeon 8488C | 45.5 | 46.5 (-2.1%) | 45.2 (+0.8%) | 41.0 | 42.6 (-4.1%) | 41.5 (-1.2%) |
+|  | Xeon 8559C | 48.1 | 49.5 (-3.0%) | 48.2 (-0.3%) | 42.7 | 45.9 (-7.5%) | 41.3 (+3.2%) |
+| Google<br>TCMalloc | Xeon 8488C | 46.2 | 49.1 (-6.3%) | 44.3 (+4.2%) | 43.7 | 45.3 (-3.6%) | 51.2 (-17.2%) |
+|  | Xeon 8559C | 45.7 | 48.8 (-6.8%) | 47.9 (-4.9%) | 43.6 | 48.4 (-10.9%) | 43.2 (+0.9%) |
+| mimalloc | Xeon 8488C | 46.8 | 48.0 (-2.5%) | 46.4 (+0.9%) | 43.7 | 43.5 (+0.5%) | 52.4 (-19.8%) |
+|  | Xeon 8559C | 48.5 | 48.8 (-0.6%) | 45.6 (+5.9%) | 41.0 | 45.5 (-11.0%) | 40.9 (+0.2%) |
+
+Decoding, time per token in ms:
+
+| Allocator | CPU | madvise,<br>clean host | never,<br>clean host | always,<br>clean host | madvise,<br>fragmented host | never,<br>fragmented host | always,<br>fragmented host |
+| :-- | :-- | --: | --: | --: | --: | --: | --: |
+| glibc | Xeon 8488C | 18.02 | 18.22 (-1.1%) | 17.06 (+5.3%) | 18.13 | 18.02 (+0.6%) | 17.08 (+5.8%) |
+|  | Xeon 8559C | 17.20 | 17.08 (+0.7%) | 16.37 (+4.9%) | 16.93 | 16.90 (+0.2%) | 16.59 (+2.0%) |
+| jemalloc | Xeon 8488C | 17.48 | 17.56 (-0.5%) | 16.91 (+3.2%) | 17.67 | 17.90 (-1.3%) | 16.95 (+4.1%) |
+|  | Xeon 8559C | 16.62 | 16.65 (-0.2%) | 16.40 (+1.3%) | 16.87 | 16.52 (+2.1%) | 16.28 (+3.5%) |
+| jemalloc,<br>decay off | Xeon 8488C | 17.64 | 17.42 (+1.2%) | 16.92 (+4.1%) | 17.61 | 17.70 (-0.5%) | 17.11 (+2.9%) |
+|  | Xeon 8559C | 16.67 | 16.41 (+1.6%) | 16.17 (+3.0%) | 16.47 | 16.27 (+1.3%) | 15.87 (+3.7%) |
+| gperftools<br>TCMalloc | Xeon 8488C | 16.91 | 17.00 (-0.5%) | 16.51 (+2.3%) | 17.02 | 17.08 (-0.3%) | 16.78 (+1.4%) |
+|  | Xeon 8559C | 16.74 | 16.61 (+0.7%) | 16.47 (+1.6%) | 16.81 | 16.36 (+2.6%) | 16.01 (+4.7%) |
+| Google<br>TCMalloc | Xeon 8488C | 17.03 | 17.30 (-1.5%) | 16.27 (+4.5%) | 17.27 | 17.33 (-0.4%) | 16.50 (+4.4%) |
+|  | Xeon 8559C | 16.94 | 17.06 (-0.7%) | 16.14 (+4.7%) | 17.24 | 16.92 (+1.9%) | 16.01 (+7.2%) |
+| mimalloc | Xeon 8488C | 16.21 | 17.31 (-6.8%) | 16.31 (-0.6%) | 16.31 | 17.31 (-6.2%) | 16.23 (+0.4%) |
+|  | Xeon 8559C | 15.89 | 16.77 (-5.6%) | 15.94 (-0.4%) | 15.98 | 16.60 (-3.9%) | 15.95 (+0.2%) |
+
+Tiny ops, time per iteration in µs:
+
+| Allocator | CPU | madvise,<br>clean host | never,<br>clean host | always,<br>clean host | madvise,<br>fragmented host | never,<br>fragmented host | always,<br>fragmented host |
+| :-- | :-- | --: | --: | --: | --: | --: | --: |
+| glibc | Xeon 8488C | 136.9 | 137.4 (-0.4%) | 134.6 (+1.7%) | 136.3 | 136.3 (0.0%) | 134.6 (+1.2%) |
+|  | Xeon 8559C | 129.8 | 130.2 (-0.4%) | 125.5 (+3.3%) | 128.8 | 127.6 (+0.9%) | 126.6 (+1.7%) |
+| jemalloc | Xeon 8488C | 130.2 | 131.4 (-0.9%) | 129.0 (+0.9%) | 132.5 | 132.9 (-0.3%) | 130.3 (+1.6%) |
+|  | Xeon 8559C | 123.1 | 124.2 (-0.9%) | 123.9 (-0.7%) | 125.3 | 123.8 (+1.2%) | 120.5 (+3.9%) |
+| jemalloc,<br>decay off | Xeon 8488C | 133.8 | 131.4 (+1.8%) | 129.8 (+3.0%) | 133.2 | 131.3 (+1.4%) | 131.4 (+1.4%) |
+|  | Xeon 8559C | 124.2 | 124.7 (-0.4%) | 123.1 (+0.9%) | 125.0 | 124.9 (0.0%) | 121.8 (+2.5%) |
+| gperftools<br>TCMalloc | Xeon 8488C | 130.1 | 130.3 (-0.2%) | 128.5 (+1.2%) | 129.5 | 129.0 (+0.4%) | 130.0 (-0.4%) |
+|  | Xeon 8559C | 126.9 | 126.8 (0.0%) | 124.6 (+1.8%) | 125.1 | 124.5 (+0.4%) | 122.9 (+1.8%) |
+| Google<br>TCMalloc | Xeon 8488C | 133.3 | 134.4 (-0.8%) | 133.2 (+0.1%) | 134.5 | 134.3 (+0.1%) | 131.7 (+2.0%) |
+|  | Xeon 8559C | 130.9 | 130.3 (+0.5%) | 128.4 (+1.9%) | 130.3 | 129.7 (+0.5%) | 127.0 (+2.5%) |
+| mimalloc | Xeon 8488C | 130.3 | 134.9 (-3.5%) | 132.3 (-1.5%) | 130.7 | 133.0 (-1.8%) | 130.0 (+0.5%) |
+|  | Xeon 8559C | 124.6 | 127.3 (-2.2%) | 124.6 (0.0%) | 124.6 | 128.0 (-2.7%) | 125.5 (-0.7%) |
+
+The offloaded-optimizer training step time, in ms:
+
+| Allocator | CPU | madvise,<br>clean host | never,<br>clean host | always,<br>clean host | madvise,<br>fragmented host | never,<br>fragmented host | always,<br>fragmented host |
+| :-- | :-- | --: | --: | --: | --: | --: | --: |
+| glibc | Xeon 8488C | 7516 | 7511 (+0.1%) | 7508 (+0.1%) | 7513 | 7511 (0.0%) | 7717 (-2.7%) |
+|  | Xeon 8559C | 4410 | 4402 (+0.2%) | 4395 (+0.3%) | 4413 | 4414 (0.0%) | 4725 (-7.1%) |
+| jemalloc | Xeon 8488C | 7504 | 7507 (0.0%) | 7499 (+0.1%) | 7512 | 7519 (-0.1%) | 7690 (-2.4%) |
+|  | Xeon 8559C | 4403 | 4398 (+0.1%) | 4393 (+0.2%) | 4415 | 4409 (+0.1%) | 4694 (-6.3%) |
+| jemalloc,<br>decay off | Xeon 8488C | 7512 | 7503 (+0.1%) | 7503 (+0.1%) | 7503 | 7508 (-0.1%) | 7638 (-1.8%) |
+|  | Xeon 8559C | 4441 | 4450 (-0.2%) | 4450 (-0.2%) | 4428 | 4425 (+0.1%) | 4595 (-3.8%) |
+| gperftools<br>TCMalloc | Xeon 8488C | 7522 | 7518 (+0.1%) | 7499 (+0.3%) | 7512 | 7522 (-0.1%) | 7729 (-2.9%) |
+|  | Xeon 8559C | 4453 | 4450 (+0.1%) | 4450 (+0.1%) | 4427 | 4424 (+0.1%) | 4535 (-2.5%) |
+| Google<br>TCMalloc | Xeon 8488C | 7508 | 7522 (-0.2%) | 7516 (-0.1%) | 7532 | 7526 (+0.1%) | 7857 (-4.3%) |
+|  | Xeon 8559C | 4407 | 4411 (-0.1%) | 4404 (+0.1%) | 4423 | 4422 (0.0%) | 4783 (-8.1%) |
+| mimalloc | Xeon 8488C | 7496 | 7524 (-0.4%) | 7520 (-0.3%) | 7606 | 7522 (+1.1%) | 7813 (-2.7%) |
+|  | Xeon 8559C | 4423 | 4419 (+0.1%) | 4419 (+0.1%) | 4485 | 4420 (+1.5%) | 4545 (-1.3%) |
+
+Host memory per rank in the offloaded-optimizer step, in GiB:
+
+| Allocator | CPU | madvise,<br>clean host | never,<br>clean host | always,<br>clean host | madvise,<br>fragmented host | never,<br>fragmented host | always,<br>fragmented host |
+| :-- | :-- | --: | --: | --: | --: | --: | --: |
+| glibc | Xeon 8488C | 20.5 | 20.5 (0.0%) | 20.7 (-0.7%) | 20.5 | 20.5 (0.0%) | 20.7 (-0.7%) |
+|  | Xeon 8559C | 21.1 | 21.1 (0.0%) | 21.2 (-0.3%) | 21.1 | 21.1 (0.0%) | 21.2 (-0.3%) |
+| jemalloc | Xeon 8488C | 20.4 | 20.4 (0.0%) | 20.9 (-2.3%) | 20.4 | 20.4 (0.0%) | 20.9 (-2.3%) |
+|  | Xeon 8559C | 20.9 | 20.9 (0.0%) | 21.4 (-2.3%) | 20.9 | 20.9 (0.0%) | 21.4 (-2.3%) |
+| jemalloc,<br>decay off | Xeon 8488C | 22.3 | 22.3 (0.0%) | 22.8 (-2.2%) | 22.3 | 22.3 (0.0%) | 22.8 (-2.2%) |
+|  | Xeon 8559C | 22.9 | 22.9 (0.0%) | 23.4 (-2.2%) | 22.9 | 22.9 (0.0%) | 23.4 (-2.3%) |
+| gperftools<br>TCMalloc | Xeon 8488C | 22.1 | 20.8 (+6.0%) | 20.8 (+6.0%) | 21.5 | 22.1 (-3.1%) | 20.8 (+3.0%) |
+|  | Xeon 8559C | 22.4 | 22.4 (0.0%) | 22.5 (-0.1%) | 22.4 | 22.4 (0.0%) | 22.5 (-0.1%) |
+| Google<br>TCMalloc | Xeon 8488C | 21.2 | 21.2 (+0.2%) | 21.3 (-0.4%) | 21.2 | 21.2 (-0.1%) | 21.3 (-0.4%) |
+|  | Xeon 8559C | 21.9 | 21.6 (+1.0%) | 21.7 (+0.7%) | 21.8 | 22.0 (-1.0%) | 21.7 (+0.1%) |
+| mimalloc | Xeon 8488C | 20.8 | 20.5 (+1.6%) | 20.8 (0.0%) | 20.8 | 20.5 (+1.6%) | 20.8 (0.0%) |
+|  | Xeon 8559C | 21.4 | 21.1 (+1.1%) | 21.4 (0.0%) | 21.4 | 21.1 (+1.1%) | 21.4 (0.0%) |
+
+Notes:
+
+- mimalloc marks its own memory with `MADV_HUGEPAGE` ([mimalloc](https://github.com/microsoft/mimalloc) `src/prim/unix/prim.c`), so it already has huge pages under `madvise`. On a clean host, `always` changes little for mimalloc, and `never` takes its huge pages away.
+- On a clean host, `never` costs glibc and plain jemalloc `DataLoader` throughput, with more kernel CPU time in the workers, and costs mimalloc decoding time.
+- On a clean host, `always` cuts decoding time for every allocator but mimalloc.
+- On the fragmented host, the offloaded step's first step, which the tables leave out, stalled on compaction in some `always` runs with every allocator: the slowest took 19-87 s, depending on allocator and CPU, against at most 11 s under `madvise`. mimalloc took up to 48 s under `madvise` too.
+- numpy marks each new buffer of 4MiB or more with `MADV_HUGEPAGE` ([numpy](https://github.com/numpy/numpy/blob/v2.3.5/numpy/_core/src/multiarray/alloc.c#L97-L110)), and the `DataLoader` benchmark's float32 images, 6.75MiB each, qualify. glibc and plain jemalloc return freed memory, so their workers keep asking for new huge pages.
+- On the fragmented host, some `DataLoader` runs under `madvise` and `always` stalled on compaction. Across all fragmented-host `DataLoader` runs, here and in the numpy table below, images/sec fell from the fastest run with the same CPU, allocator and setting by up to:
+  - on the Xeon 8488C: 66% with plain jemalloc, 63% with glibc, 14% with Google TCMalloc, 12% with mimalloc
+  - on the Xeon 8559C: 36% with plain jemalloc, 33% with glibc
+  - with every other allocator and CPU: 8%
+
+  Under `never`, runs hardly stalled, and images/sec stayed within about 3% of the fastest run, or about 9% with plain jemalloc, whose slow runs did not stall on compaction.
+- How many `madvise` runs stall varies, so a `madvise` median, and the sign of the `never` cell against it, can change from one set of runs to another.
+- gperftools TCMalloc's peak host memory on the Xeon 8488C landed on one of two levels, about 6% apart, from run to run: the +6.0% cells compare the two levels, and on the fragmented host the `madvise` median falls between them.
+
+Setting `NUMPY_MADVISE_HUGEPAGE=0` before numpy is imported turns its marking off for that process and its children, such as the `DataLoader` workers, without root. The `DataLoader` benchmark alone on the fragmented host; images/sec, each cell the median of 12 interleaved runs, with the change against `madvise` in parentheses:
+
+| Allocator | CPU | madvise | never | always | madvise,<br>numpy marking off |
+| :-- | :-- | --: | --: | --: | --: |
+| glibc | Xeon 8488C | 562 | 535 (-4.8%) | 563 (+0.1%) | 535 (-4.9%) |
+|  | Xeon 8559C | 574 | 546 (-4.9%) | 504 (-12.2%) | 547 (-4.6%) |
+| jemalloc | Xeon 8488C | 554 | 534 (-3.8%) | 532 (-4.1%) | 529 (-4.5%) |
+|  | Xeon 8559C | 531 | 541 (+1.9%) | 524 (-1.2%) | 540 (+1.8%) |
+| jemalloc,<br>decay off | Xeon 8488C | 581 | 572 (-1.4%) | 588 (+1.4%) | 571 (-1.6%) |
+|  | Xeon 8559C | 602 | 587 (-2.4%) | 611 (+1.6%) | 591 (-1.8%) |
+| gperftools<br>TCMalloc | Xeon 8488C | 581 | 575 (-1.1%) | 585 (+0.7%) | 573 (-1.5%) |
+|  | Xeon 8559C | 601 | 590 (-1.8%) | 606 (+0.8%) | 591 (-1.7%) |
+| Google<br>TCMalloc | Xeon 8488C | 590 | 571 (-3.2%) | 590 (+0.1%) | 577 (-2.2%) |
+|  | Xeon 8559C | 601 | 584 (-2.8%) | 605 (+0.6%) | 588 (-2.2%) |
+| mimalloc | Xeon 8488C | 587 | 575 (-1.9%) | 588 (+0.2%) | 587 (0.0%) |
+|  | Xeon 8559C | 607 | 588 (-3.1%) | 607 (+0.1%) | 607 (0.0%) |
+
+With numpy's marking off, every allocator but mimalloc ran at about its `never` speed, with no compaction stalls; mimalloc marks its own memory, so it keeps its huge pages and its `madvise` speed.
+
+PyTorch can mark its own CPU allocations of 2MiB or more with `MADV_HUGEPAGE` under `madvise`, with `THP_MEM_ALLOC_ENABLE=1` ([PyTorch](https://github.com/pytorch/pytorch/blob/main/c10/core/impl/alloc_cpu.cpp)). Against separate clean-host `madvise` runs without it:
+
+| Allocator | CPU | `DataLoader`<br>images/sec | with<br>switch | Decoding<br>ms per token | with<br>switch | Tiny ops<br>µs per iteration | with<br>switch | Offloaded<br>step, ms | with<br>switch |
+| :-- | :-- | --: | --: | --: | --: | --: | --: | --: | --: |
+| glibc | Xeon 8488C | 568 | 569 (+0.2%) | 17.33 | 17.83 (-2.9%) | 134.3 | 135.7 (-1.0%) | 7510 | 7508 (0.0%) |
+|  | Xeon 8559C | 579 | 579 (0.0%) | 17.13 | 17.11 (+0.1%) | 128.7 | 128.1 (+0.5%) | 4390 | 4399 (-0.2%) |
+| jemalloc | Xeon 8488C | 561 | 564 (+0.4%) | 17.10 | 17.11 (0.0%) | 130.4 | 130.6 (-0.1%) | 7500 | 7496 (0.0%) |
+|  | Xeon 8559C | 567 | 571 (+0.6%) | 16.73 | 16.22 (+3.1%) | 122.8 | 122.0 (+0.6%) | 4397 | 4413 (-0.4%) |
+| jemalloc,<br>decay off | Xeon 8488C | 583 | 583 (0.0%) | 17.19 | 17.40 (-1.2%) | 131.3 | 132.0 (-0.5%) | 7502 | 7498 (+0.1%) |
+|  | Xeon 8559C | 588 | 590 (+0.4%) | 16.26 | 16.23 (+0.2%) | 123.8 | 122.6 (+1.0%) | 4445 | 4449 (-0.1%) |
+| gperftools<br>TCMalloc | Xeon 8488C | 576 | 580 (+0.8%) | 17.08 | 16.90 (+1.1%) | 133.6 | 131.2 (+1.8%) | 7519 | 7523 (-0.1%) |
+|  | Xeon 8559C | 593 | 589 (-0.8%) | 16.16 | 16.35 (-1.2%) | 124.5 | 128.1 (-2.9%) | 4445 | 4448 (-0.1%) |
+| Google<br>TCMalloc | Xeon 8488C | 584 | 583 (-0.1%) | 17.16 | 17.39 (-1.4%) | 140.6 | 134.5 (+4.4%) | 7526 | 7511 (+0.2%) |
+|  | Xeon 8559C | 600 | 599 (-0.1%) | 16.57 | 16.47 (+0.6%) | 130.4 | 129.4 (+0.8%) | 4409 | 4404 (+0.1%) |
+| mimalloc | Xeon 8488C | 577 | 572 (-0.8%) | 16.13 | 16.11 (+0.2%) | 132.3 | 131.1 (+0.9%) | 7504 | 7503 (0.0%) |
+|  | Xeon 8559C | 602 | 596 (-0.9%) | 15.74 | 15.65 (+0.5%) | 123.0 | 127.5 (-3.7%) | 4426 | 4420 (+0.1%) |
+
+The switch gave no consistent speedup: images/sec and the step move less than 1%, and decoding and the tiny ops go either way.
+
+On the fragmented host, against interleaved runs without the switch:
+
+| Allocator | CPU | `DataLoader`<br>images/sec | with<br>switch | Decoding<br>ms per token | with<br>switch | Tiny ops<br>µs per iteration | with<br>switch | Offloaded<br>step, ms | with<br>switch |
+| :-- | :-- | --: | --: | --: | --: | --: | --: | --: | --: |
+| glibc | Xeon 8488C | 563 | 542 (-3.7%) | 17.99 | 17.91 (+0.4%) | 135.4 | 135.7 (-0.2%) | 7493 | 7659 (-2.2%) |
+|  | Xeon 8559C | 576 | 577 (+0.2%) | 17.34 | 17.02 (+1.8%) | 130.0 | 129.9 (0.0%) | 4411 | 4705 (-6.7%) |
+| jemalloc | Xeon 8488C | 544 | 545 (+0.4%) | 17.47 | 18.02 (-3.2%) | 132.1 | 131.5 (+0.4%) | 7492 | 7742 (-3.3%) |
+|  | Xeon 8559C | 568 | 558 (-1.7%) | 16.82 | 16.62 (+1.2%) | 126.2 | 123.8 (+1.9%) | 4424 | 4697 (-6.2%) |
+| jemalloc,<br>decay off | Xeon 8488C | 583 | 577 (-1.0%) | 17.60 | 17.35 (+1.4%) | 130.9 | 129.6 (+1.0%) | 7493 | 7647 (-2.0%) |
+|  | Xeon 8559C | 603 | 602 (-0.1%) | 17.98 | 17.25 (+4.0%) | 123.6 | 122.8 (+0.7%) | 4430 | 4552 (-2.8%) |
+| gperftools<br>TCMalloc | Xeon 8488C | 584 | 583 (-0.1%) | 17.79 | 17.17 (+3.5%) | 131.8 | 130.4 (+1.0%) | 7486 | 7609 (-1.6%) |
+|  | Xeon 8559C | 598 | 599 (+0.1%) | 17.10 | 17.11 (-0.1%) | 124.2 | 124.4 (-0.1%) | 4448 | 4509 (-1.4%) |
+| Google<br>TCMalloc | Xeon 8488C | 587 | 586 (-0.2%) | 17.88 | 17.78 (+0.5%) | 135.9 | 135.5 (+0.3%) | 7478 | 7793 (-4.2%) |
+|  | Xeon 8559C | 603 | 605 (+0.3%) | 17.04 | 16.91 (+0.7%) | 131.1 | 130.4 (+0.5%) | 4456 | 4495 (-0.9%) |
+| mimalloc | Xeon 8488C | 588 | 583 (-1.0%) | 16.75 | 16.82 (-0.4%) | 132.2 | 131.4 (+0.6%) | 7692 | 7645 (+0.6%) |
+|  | Xeon 8559C | 600 | 603 (+0.5%) | 15.84 | 15.92 (-0.5%) | 125.7 | 125.0 (+0.6%) | 4643 | 4613 (+0.6%) |
+
+- Large `DataLoader` drops came with compaction stalls, with or without the switch.
+- With the switch, offloaded runs got huge pages with every allocator, and nearly all stalled on compaction; without it, only mimalloc's did, as it marks its own memory. Leaving mimalloc out, the first step took up to 51 s with the switch, against 7-10 s in 57 of the 60 runs without it; the other three took 22-23 s. With jemalloc's decay off and the switch, it took 7-9 s.
+
 #### Summary of findings
 
 1. The most consistent effect: jemalloc with decay off, both TCMallocs and mimalloc cut the `DataLoader` workers' kernel CPU time by about a quarter. Their images/sec gains were smaller, 2.6-5.1%.
