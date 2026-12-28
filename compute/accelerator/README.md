@@ -755,6 +755,127 @@ print(f"{tbps:.2f}TBps")
 
 PyTorch's bf16 Triad comes within 1% of BabelStream's `cuda-tuned` fp32 Triad.
 
+#### Locality domains: GPUs made of two dies
+
+Starting with Blackwell, NVIDIA's data center GPUs are two compute dies in one package, which CUDA calls locality domains: B200, B300 and GB300 have two, and so does Rubin. Hopper (H100, H200) and earlier GPUs are a single die and report one domain, so this section doesn't apply to them. Each die has half the HBM; on B200 and B300 CUDA guarantees each die 70 SMs, 140 of the 148, and the default split below leaves the other 8 out. By default, CUDA's allocator, `cudaMalloc`, stripes memory across both dies, so a kernel on one die reads about half its data from the other. That is how ordinary code gets both dies' bandwidth.
+
+CUDA 13.4 added an [API](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/locality-domains.html) that lets a program keep a die's work on that die:
+
+- **Memory:** a memory pool whose location is one domain; `cudaMalloc` has no domain argument.
+- **SMs:** a [green context](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/green-contexts.html) made of one domain's SMs; kernels launched on its streams run only there.
+
+```cpp
+int dev = 0, d = 0, n = 0;  // die d
+cudaDeviceGetAttribute(&n, cudaDevAttrLocalityDomainCount, dev);
+if (n != 2) return;  // 1 under MIG, vGPU, NUMA mode or Windows
+cudaDevResource all, die[2], rest;
+cudaDeviceGetDevResource(dev, &all, cudaDevResourceTypeSm);
+cudaDevSmResourceGroupParams p[2] = {};
+for (int i = 0; i < 2; i++) {
+    p[i].flags = cudaDevSmResourceGroupLocalityDomainId;
+    p[i].localityDomainId = i;
+}
+// rest: the 8 SMs the split leaves out
+cudaDevSmResourceSplit(die, 2, &all, &rest, 0, p);
+cudaDevResourceDesc_t desc;
+cudaDevResourceGenerateDesc(&desc, &die[d], 1);
+cudaExecutionContext_t ctx;
+cudaGreenCtxCreate(&ctx, desc, dev, 0);
+cudaStream_t s;
+cudaExecutionCtxStreamCreate(&s, ctx, cudaStreamNonBlocking, 0);
+
+cudaMemPoolProps pp = {};
+pp.allocType = cudaMemAllocationTypePinned;
+pp.location.type = cudaMemLocationTypeDeviceLocalityDomain;
+pp.location.localized.deviceId = dev;
+pp.location.localized.localityDomainId = d;
+cudaMemPool_t pool;
+cudaMemPoolCreate(&pool, &pp);
+void *buf;
+// 1GiB on die d; kernels launched on s run on die d's SMs
+cudaMallocFromPoolAsync(&buf, size_t(1) << 30, pool, s);
+```
+
+- The API needs a 13.4 or newer user-mode driver (`libcuda`). On an older driver branch that NVIDIA's [forward compatibility table](https://docs.nvidia.com/deploy/cuda-compatibility/forward-compatibility.html) lists for CUDA 13.4, e.g. R580, the toolkit's `cuda-compat` package, unpacked without root, provides that `libcuda`: put its libraries first on `LD_LIBRARY_PATH`.
+- PyTorch exposes the API in beta, with `cuda-bindings` 13.4 or newer: `torch.cuda.green_contexts.GreenContext.split(locality_domain_ids=...)` since 2.15, `torch.cuda.LocalizedAllocator` since 2.16.
+- vLLM uses it only on Rubin so far, for NVFP4 mixture-of-experts (MoE) layers: `VLLM_USE_LOCALITY_DOMAINS=1`, with FlashInfer kernels that [reject other GPUs](https://github.com/flashinfer-ai/flashinfer/pull/5276).
+
+What it is worth, measured on B300 SXM6 AC at its 1100W power limit, with CUDA 13.5, cuBLAS 13.11 and three programs in [benchmarks/locality-domains](benchmarks/locality-domains): [locality-bench.cu](benchmarks/locality-domains/locality-bench.cu) for latency and bandwidth, [locality-kernels-bench.cu](benchmarks/locality-domains/locality-kernels-bench.cu) for single kernels and [locality-decode-bench.cu](benchmarks/locality-domains/locality-decode-bench.cu) for a model's decode step (defined below). [locality-power.py](benchmarks/locality-domains/locality-power.py) reads their power from `nvidia-smi` samples. Each table gives the median over 32 GPUs.
+
+Die 0's 70 SMs accessing memory striped across both dies, die 0's own memory, or die 1's; the % is against striped memory, + for better (lower latency, higher bandwidth):
+
+| Metric           | Striped across both<br>(`cudaMalloc`) |      Same die |     Other die |
+| :--------------- | ------------------------------------: | ------------: | ------------: |
+| HBM latency (ns) |                                   408 |  312 (+23.5%) |  504 (-23.6%) |
+| L2 latency (ns)  |                                   146 |   144 (+1.1%) |   147 (-1.0%) |
+| Read (TBps)      |                                  5.20 | 3.63 (-30.3%) | 2.67 (-48.7%) |
+| Write (TBps)     |                                  4.00 | 3.49 (-12.9%) | 2.46 (-38.5%) |
+
+- Latency is a pointer chase: one thread follows a chain of dependent loads through random 128-byte lines, after the L2 cache is flushed (HBM) or once the chain sits in it (L2).
+- A die working alone reads and writes faster on striped memory, which draws on both dies' HBM.
+- [Characterizing CUDA Locality Domains on Blackwell GPUs](https://arxiv.org/abs/2611.07535) measured the same placements on B300, and also MoE GEMMs, inference attention and NCCL's collectives (communication between GPUs).
+
+The whole GPU at once, against the default; + is better (higher bandwidth, lower power). This read kernel reaches 7.04TBps where nvbandwidth reaches 7.36TBps in the table above, so compare the layouts within this table:
+
+| Metric          | Default:<br>148 SMs,<br>`cudaMalloc` | Each die's<br>70 SMs on<br>its own half | Each die's<br>70 SMs on<br>the other half | Each die's<br>70 SMs,<br>`cudaMalloc` |
+| :-------------- | -----------------------------------: | --------------------------------------: | ----------------------------------------: | ------------------------------------: |
+| Read (TBps)     |                                 7.04 |                            7.18 (+1.9%) |                             4.84 (-31.3%) |                          7.03 (-0.2%) |
+| Read power (W)  |                                  760 |                            679 (+10.7%) |                               800 (-5.2%) |                           766 (-0.7%) |
+| Write (TBps)    |                                 6.83 |                            6.90 (+1.0%) |                             4.76 (-30.4%) |                          6.76 (-1.1%) |
+| Write power (W) |                                  830 |                            708 (+14.7%) |                               753 (+9.3%) |                           824 (+0.8%) |
+
+Staying on the die takes 11-15% less power. Each die's 70 SMs on striped memory stay within 1% of the default's power, so the saving comes from locality, not from the 8 idle SMs. Modal, in an [article on Rubin](https://modal.com/blog/reprogramming-rubin), measured about 200W more for reading 4TBps from the other die instead of the local one, and DeepSeek's DeepGEMM [reports](https://github.com/deepseek-ai/DeepGEMM/pull/462) 100W less and a 5-10% higher clock for its die-local MoE kernels under heavy load.
+
+Workloads split across the dies, each die working on data in its own memory, against the default, which runs one copy of the work on the whole GPU; + is better (higher throughput, lower power). Throughput and power are over 3 seconds of back-to-back runs.
+
+bf16 GEMMs of 32Ki tokens with Llama-3.1-8B's four projection shapes, in TFLOPS. Split, each die computes half the output columns, either with a full copy of the input in its own memory, or with the input copied to the other die in every call:
+
+| Projection       | Default | Split,<br>input on each die | Split,<br>input copied<br>every call |
+| :--------------- | ------: | --------------------------: | -----------------------------------: |
+| QKV              |    1419 |                1445 (+1.9%) |                         1340 (-5.6%) |
+| Attention output |    1404 |                1410 (+0.4%) |                         1273 (-9.3%) |
+| MLP up           |    1415 |                1427 (+0.8%) |                         1378 (-2.6%) |
+| MLP down         |    1443 |                1430 (-0.9%) |                        1289 (-10.7%) |
+
+Every GEMM runs at the power cap, split or not, so the split saves no power.
+
+Memory-bound work. A decode step is the model's forward pass for the next token of each sequence in the batch, each sequence with a 32Ki-token KV cache (the keys and values of its earlier tokens). The step is the program's own, with random weights: cuBLAS calls and simple kernels, without the embedding lookup, rotary embedding or KV-cache append, and none of an inference engine's fused kernels. Split, each die holds half the attention heads, the feed-forward (MLP) layer, the KV cache and the output layer, and the dies add their partial results twice per layer:
+
+| Workload                                           | Unit     | Default |          Split | Default<br>power (W) | Split<br>power (W) |
+| :------------------------------------------------- | :------- | ------: | -------------: | -------------------: | -----------------: |
+| Decode matrix-vector product, 8GiB of bf16 weights | GBps     |    6648 |   6796 (+2.2%) |                 1094 |       1051 (+3.9%) |
+| fp32 AdamW optimizer update, 512Mi parameters      | GBps     |    6415 |   6435 (+0.3%) |                  982 |       830 (+15.5%) |
+| Llama-3.1-8B decode step, batch 1                  | tokens/s |   158.0 |  162.6 (+2.9%) |                  643 |       556 (+13.5%) |
+| Llama-3.1-8B decode step, batch 8                  | tokens/s |   816.2 |  868.3 (+6.4%) |                  871 |       762 (+12.5%) |
+| Llama-3.1-8B decode step, batch 32                 | tokens/s |  1190.5 | 1216.8 (+2.2%) |                  965 |       817 (+15.3%) |
+| Batch 8 as two replicas of batch 4, one per die    | tokens/s |   816.2 | 700.7 (-14.2%) |                  871 |       778 (+10.7%) |
+| Batch 32 as two replicas of batch 16, one per die  | tokens/s |  1190.5 | 1125.7 (-5.4%) |                  965 |       822 (+14.8%) |
+
+- The AdamW update and the decode steps run below the power cap, so the split saves power.
+- The matrix-vector product runs at the cap only unsplit; split, it holds the top clock, 2032 against 1897MHz.
+- Two replicas, one per die, are slower than one model at the same total batch, because each reads a full copy of the weights.
+
+CUDA 13.5 can give the 8 left-out SMs to the dies (`cudaDevSmResourceGroupLocalityDomainSupplementalSms`). How many each die gets differs per GPU: 70+78 on 20 of the 32, 72+76 either way or 74+74 on the other 12. Work split evenly runs at the pace of the smaller die, so the split GEMMs gained mainly where it grew past 70, by a median 0.4-1.6%. AdamW and the matrix-vector product gained under 1%, the single-model decode steps barely changed, and the GEMM that copies its input in every call gained a median 1.5-4% on every GPU group.
+
+In a PyTorch training program, none of FSDP2, DDP, DeepSpeed or Megatron-LM uses the API yet, so the memory placement and the per-die launches are done by hand with PyTorch 2.16's beta API:
+
+```python
+import torch
+from torch.cuda.green_contexts import GreenContext, get_num_locality_domains
+
+n = get_num_locality_domains(0)  # 2 on B200/B300
+ctxs = GreenContext.split(locality_domain_ids=tuple(range(n)), device_id=0)
+streams = [c.Stream() for c in ctxs]
+pools = [torch.cuda.MemPool(allocator=torch.cuda.LocalizedAllocator(d, device="cuda:0").allocator())
+         for d in range(n)]
+with torch.cuda.use_mem_pool(pools[0], device="cuda:0"):
+    x = torch.empty(1 << 28, device="cuda:0")  # in die 0's memory
+# call fn(a[i], b[i]) on die i's stream; the current stream then waits for both
+torch.cuda.execute_on_streams(streams, fn, a, b)
+```
+
+Most of a training step is matmuls, which run at the power cap split or not, so splitting them gains little. The memory-bound optimizer step could gain: with each die's half of the optimizer state in its own pool and its update on its own stream, the split AdamW update above drew 15.5% less power at about the same speed. The optimizer step doesn't overlap the compute, so that would show as less energy per step rather than a faster step. The parameters and gradients that FSDP2 allocates itself stay striped across both dies.
+
 
 ### Caches
 
