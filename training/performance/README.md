@@ -1115,7 +1115,23 @@ The following benchmarks demonstrate how increasing the gradient accumulation st
 - [RTX-3090](https://github.com/huggingface/transformers/issues/14608#issuecomment-1004392537)
 - [A100](https://github.com/huggingface/transformers/issues/15026#issuecomment-1005033957)
 
-When [data parallelism](../../training/model-parallelism/README.md#data-parallelism) is used gradient accumulation further improves the training throughput because it reduces the number of gradient reduction calls, which is typically done via the `all_reduce` collective which costs a 2x size of gradients to be reduced. So for example, if one goes from GAS=1 to GAS=8 in `DistributedDataParallelism` (DDP) the network overhead is reduced by 8x times, which on a slow inter-node network can lead to a noticeable improvement in the training throughput.
+With [data parallelism](../../training/model-parallelism/README.md#data-parallelism) you can also save on gradient communication. By default PyTorch's `DistributedDataParallel` (DDP) synchronizes gradients on every backward pass. So with GAS=8 you still get 8 rounds of gradient all-reduces per optimizer step. To reduce that to 1 round, wrap both the forward and the backward passes of the first 7 micro-batches in [`no_sync()`](https://docs.pytorch.org/docs/stable/generated/torch.nn.parallel.DistributedDataParallel.html#torch.nn.parallel.DistributedDataParallel.no_sync). The last backward pass then synchronizes the accumulated gradients.
+
+For example, suppose `micro_batches` is a list of 8 equal-sized micro-batches and `loss_fn` averages over the same number of samples in each one.
+
+```python
+from contextlib import nullcontext
+
+optimizer.zero_grad()
+for i, (x, y) in enumerate(micro_batches):
+    context = nullcontext() if i == len(micro_batches) - 1 else ddp_model.no_sync()
+    with context:
+        loss = loss_fn(ddp_model(x), y) / len(micro_batches)
+        loss.backward()
+optimizer.step()
+```
+
+The throughput gain depends on how much [communication overlaps with computation](../../network/exposed-communication.md#data-parallel-patterns-with-gradient-accumulation).
 
 
 ### Gradient Checkpointing
