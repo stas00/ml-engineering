@@ -29,16 +29,14 @@ def get_pt_files(checkpoint_dir, patterns):
     if not os.path.isdir(checkpoint_dir):
         raise FileNotFoundError(f"Directory '{checkpoint_dir}' doesn't exist")
 
-    pt_files = sorted(glob.glob(os.path.join(checkpoint_dir, "*.pt")))
+    pt_files = sorted(glob.glob(os.path.join(glob.escape(checkpoint_dir), "*.pt")))
 
     if len(pt_files) == 0:
         raise FileNotFoundError(
             f"can't find '*.pt' files in directory '{checkpoint_dir}'")
 
     # filter out by pattern (just the file part without any parent dir)
-    pt_files = [f for f in pt_files for p in patterns if fnmatch(os.path.basename(f), p)];
-
-    return pt_files
+    return [f for f in pt_files if any(fnmatch(os.path.basename(f), p) for p in patterns)]
 
 def shrink_dict_values(d, prefix=""):
     for k, v in d.items():
@@ -82,7 +80,7 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint_dir", type=str, help="path to the desired checkpoint folder, e.g., path/checkpoints/global_step10")
-    parser.add_argument("--patterns", nargs='+', default="*.pt", required=False, type=str, help="one or more patterns of checkpoint files - make sure to quote those! by default all *.pt files")
+    parser.add_argument("--patterns", nargs='+', default=["*.pt"], required=False, type=str, help="one or more patterns of checkpoint files - make sure to quote those! by default all *.pt files")
     parser.add_argument("-d", "--debug", action='store_true', help="enable debug")
     args = parser.parse_args()
 
