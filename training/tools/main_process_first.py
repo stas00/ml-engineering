@@ -23,7 +23,7 @@ def get_global_rank() -> int:
 # delay the local filesystems lookup until it's needed
 node_fs_types = None
 
-local_node_fs_types = ["ext", "ext2", "ext3", "ext4", "reiserfs", "jfs", "xfs", "zfs", "xfs", "btrfs", "ntfs", "overlay"]
+local_node_fs_types = ["ext", "ext2", "ext3", "ext4", "reiserfs", "jfs", "xfs", "zfs", "tmpfs", "btrfs", "ntfs", "overlay"]
 def is_local_fs(path):
     """ returns True if the `path` resides on the local fs or False otherwise """
     global node_fs_types

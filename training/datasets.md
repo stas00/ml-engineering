@@ -42,6 +42,8 @@ with main_process_by_path_first(path):
 
 You can find it [here](tools/main_process_first.py).
 
+For example, if each node uses its own `tmpfs` at `/dev/shm`, local rank 0 on each node prepares the cache first. Make sure the ranks on a node actually share that mount, especially when running in containers.
+
 Of course, besides containers you will also want utils to check the type of main process, and so there are 3 of those corresponding to the containers:
 
 - `is_main_process_by_path(path)`
