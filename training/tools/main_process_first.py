@@ -12,6 +12,13 @@ from pathlib import Path
 import torch.distributed as dist
 
 def get_local_rank() -> int:
+    if (
+        "LOCAL_RANK" not in os.environ
+        and dist.is_initialized()
+        and dist.get_world_size() > 1
+    ):
+        # otherwise every rank would think it's the local main process
+        raise RuntimeError("world_size>1 but LOCAL_RANK env var isn't set")
     return int(os.getenv("LOCAL_RANK", 0))
 
 def get_global_rank() -> int:
