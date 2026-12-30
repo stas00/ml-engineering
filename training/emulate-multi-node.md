@@ -235,6 +235,8 @@ With NVIDIA A100 you can use [MIG](https://www.nvidia.com/en-us/technologies/mul
 
 That has changed - [NCCL 2.31 (2026) added experimental support for communicators that span MIG instances](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html#using-mig-instances), so a single physical GPU can now stand in for a small multi-GPU node and you can run DDP, FSDP, ZeRO and any NCCL collective across its instances. What follows is a working recipe on an H200, and measurements of how fast those emulated GPUs actually talk to each other.
 
+For AMD, see [Splitting an AMD Instinct GPU](#splitting-an-amd-instinct-gpu).
+
 
 ### Getting a new enough NCCL
 
@@ -526,3 +528,50 @@ ranks_on_this_node = int(os.environ["LOCAL_WORLD_SIZE"])     # what torchrun was
 ```
 
 `LOCAL_WORLD_SIZE` is set by torchrun in every worker, alongside `RANK`, `LOCAL_RANK` and `WORLD_SIZE`, and it keeps reporting the full local rank count under MIG.
+
+### Splitting an AMD Instinct GPU
+
+AMD's counterpart of MIG is [GPU partitioning](https://rocm.docs.amd.com/projects/amdsmi/en/latest/conceptual/partition.html). For example, one MI300X can be split into 8 logical GPUs of 24GB each, and RCCL, AMD's counterpart of NCCL, [runs collectives across them](https://rocm.docs.amd.com/projects/rccl/en/latest/how-to/rccl-usage-tips.html#nps4-and-cpx-partition-modes). The recipe and the numbers below are AMD's and haven't been tested for this book.
+
+A split is made of two settings:
+
+1. The compute mode sets the number of logical GPUs: `SPX` is the whole GPU, `DPX` 2, `QPX` 4 and `CPX` one per compute die, which is 8 on MI300X.
+2. The memory mode sets how many regions the GPU's memory is divided into: 1 with `NPS1`, 2 with `NPS2` and 4 with `NPS4`. There can't be more regions than logical GPUs.
+
+These are the splits [AMD validates on bare metal](https://rocm.docs.amd.com/en/latest/about/release-notes.html#gpu-partitioning-support) as of ROCm 10.2, and those that RCCL's docs give commands for:
+
+| GPU            | Validated splits                         | RCCL recipe  |
+| :------------- | :--------------------------------------- | :----------- |
+| MI300X         | `DPX`+`NPS2`, `CPX`+`NPS4`               | `CPX`+`NPS4` |
+| MI325X         | whole GPU only                           | none         |
+| MI350P         | `DPX`+`NPS1`, `CPX`+`NPS1`               | none         |
+| MI350X, MI355X | `DPX`+`NPS2`, `QPX`+`NPS2`, `CPX`+`NPS2` | `DPX`+`NPS2` |
+
+A virtual machine can't change these modes, so you need root on the host itself. To split every MI300X of a node into 8 with ROCm 7.0 or newer, stop everything that runs on the GPUs, then:
+
+```bash
+sudo amd-smi partition --accelerator -g 0       # the splits GPU 0 supports
+sudo amd-smi set -M NPS4                        # memory mode, asks for a confirmation
+sudo modprobe -r amdgpu && sudo modprobe amdgpu # reload the driver to apply it
+sudo amd-smi partition --current                # once the driver is back, should show NPS4
+sudo amd-smi set -C CPX                         # compute mode, if it isn't CPX already
+sudo amd-smi partition --current                # should show NPS4 and CPX
+amd-smi list                                    # should list 8 logical GPUs per MI300X
+```
+
+`partition --current` shows the modes only for the first logical GPU of each MI300X, and `N/A` for the rest.
+
+A reboot or a driver reload can change the compute mode, so check it again after one. To get the whole GPUs back, set `NPS1`, reload the driver, and if the compute mode isn't `SPX`, run `sudo amd-smi set -C SPX`.
+
+To run on the 8 logical GPUs of the first MI300X, if `amd-smi list -e` shows their `HIP_ID` as 0 to 7:
+
+```bash
+export ROCR_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
+export HIP_FORCE_DEV_KERNARG=1
+export TORCH_NCCL_USE_TENSOR_REGISTER_ALLOCATOR_HOOK=1
+torchrun --nproc_per_node 8 train.py
+```
+
+- **Every process sees all 8 logical GPUs,** unlike with MIG, so leave `LOCAL_RANK` as it is and have `train.py` pick its own with `torch.cuda.set_device(local_rank)`, as with whole GPUs.
+- **Use a PyTorch build for ROCm 6.3 or newer,** the first version whose RCCL is optimized for `CPX`.
+- **The last two variables are for speed.** AMD's all-reduce across the 8 logical GPUs of one MI300X peaked at ~315GBps `busbw` with them and an RCCL optimized for `CPX`, against ~170GBps with neither. AMD ran `all_reduce_bench.py`, the earlier version of [torch-dist-bench.py](../network/benchmarks/torch-dist-bench.py).
