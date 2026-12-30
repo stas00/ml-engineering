@@ -1110,14 +1110,6 @@ async def _stream_subprocess(cmd, env=None, stdin=None, timeout=None, quiet=Fals
         env=env,
     )
 
-    # note: there is a warning for a possible deadlock when using `wait` with huge amounts of data in the pipe
-    # https://docs.python.org/3/library/asyncio-subprocess.html#asyncio.asyncio.subprocess.Process.wait
-    #
-    # If it starts hanging, will need to switch to the following code. The problem is that no data
-    # will be seen until it's done and if it hangs for example there will be no debug info.
-    # out, err = await p.communicate()
-    # return _RunOutput(p.returncode, out, err)
-
     out = []
     err = []
 
@@ -1127,15 +1119,26 @@ async def _stream_subprocess(cmd, env=None, stdin=None, timeout=None, quiet=Fals
         if not quiet:
             print(label, line, file=pipe)
 
-    # XXX: the timeout doesn't seem to make any difference here
-    await asyncio.wait(
-        [
-            asyncio.create_task(_read_stream(p.stdout, lambda line: tee(line, out, sys.stdout, label="stdout:"))),
-            asyncio.create_task(_read_stream(p.stderr, lambda line: tee(line, err, sys.stderr, label="stderr:"))),
-        ],
-        timeout=timeout,
-    )
-    return _RunOutput(await p.wait(), out, err)
+    # A worker can close both pipes before exiting. Give all three tasks one deadline.
+    tasks = [
+        asyncio.create_task(_read_stream(p.stdout, lambda line: tee(line, out, sys.stdout, label="stdout:"))),
+        asyncio.create_task(_read_stream(p.stderr, lambda line: tee(line, err, sys.stderr, label="stderr:"))),
+        asyncio.create_task(p.wait()),
+    ]
+    try:
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=timeout)
+    except BaseException:
+        if p.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                p.kill()
+        # A failed reader can leave the other tasks running. Stop them before
+        # draining any buffered output so that the child can be reaped.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await p.communicate()
+        raise
+    return _RunOutput(p.returncode, out, err)
 
 
 def execute_subprocess_async(cmd, env=None, stdin=None, timeout=180, quiet=False, echo=True) -> _RunOutput:
