@@ -24,6 +24,8 @@ I've been compiling this information mostly for myself so that I could quickly f
 
 1. **[When Is It Worth Upgrading GPUs?](./insights/when-to-upgrade-gpus/README.md)** - a practical framework for deciding whether a GPU generation upgrade is worth its cost, worked through on a real H200 → B200 benchmark.
 
+1. **[Renting GPUs, Buying Them, or Paying per Token](./insights/rent-or-buy-gpus/README.md)** - what owning GPUs costs besides their price, when buying beats renting, and when an inference API beats both.
+
 **Part 2. Hardware**
 
 1. **[Compute](compute)** - accelerators, CPUs, CPU memory.

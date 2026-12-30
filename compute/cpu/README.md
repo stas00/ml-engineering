@@ -85,4 +85,5 @@ See also [To enable Hyper-Threads or not](../../orchestration/slurm/performance.
 
 - [CPU Memory](../cpu-memory/README.md)
 - [Debugging CPU memory OOM](../../debug/pytorch.md#debugging-cpu-memory-oom)
-- [Automatic garbage collection](../../training/performance/README.md#automatic-garbage-collection) - Python's garbage collection can slow one training process and with it the whole job
+- [Automatic vs. synchronized garbage collection](../../training/performance/README.md#automatic-vs-synchronized-garbage-collection) - Python's garbage collection can slow one training process and with it the whole job
+- [Transparent huge pages](../../training/performance/README.md#transparent-huge-pages) - how backing memory with 2MiB pages affects `DataLoader` throughput, decoding and offloaded-optimizer steps, and when waiting for such pages stalls a program

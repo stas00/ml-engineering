@@ -288,10 +288,11 @@ footnote: The reality of Machine Learning trainings is that not all problems can
 The idea is similar to the kill and save switches discussed earlier, but here instead of polling for a specific file appearance we simply watch how much resident memory is used. For example here is how you'd auto-exit if the OS shows only 5% of the virtual cpu memory remain:
 
 ```python
+import sys
 import psutil
 for batch in iterator:
     total_used_percent = psutil.virtual_memory().percent
-    if total_used_percent > 0.95:
+    if total_used_percent > 95:
         print(f"Exiting early since the cpu memory is almost full: ({total_used_percent}%)")
         save_checkpoint()
         sys.exit()
@@ -303,6 +304,7 @@ Similar heuristics could be used for setting a threshold for GPU memory usage, e
 
 ```python
 import gc
+import sys
 import torch
 
 for batch in iterator:

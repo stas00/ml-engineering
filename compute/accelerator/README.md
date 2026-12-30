@@ -111,7 +111,7 @@ If the rest of the purchased/rented hardware isn't chosen carefully to match the
 
 If the compute is rented one usually doesn't have the freedom to choose - the hardware is either set in stone or some components might be replaceable but with not too many choices. Thus there are times when the chosen cloud provider doesn't provide a sufficiently well matched hardware, in which case it's best to seek out a different provider.
 
-If you purchase your servers then I recommend to perform a very indepth due diligence before buying.
+If you purchase your servers then I recommend to perform a very indepth [due diligence before buying](../../insights/rent-or-buy-gpus/README.md#large-scale-8-gpu-servers-and-up).
 
 Besides hardware, you, of course, need software that can efficiently deploy the hardware.
 
@@ -874,7 +874,22 @@ with torch.cuda.use_mem_pool(pools[0], device="cuda:0"):
 torch.cuda.execute_on_streams(streams, fn, a, b)
 ```
 
-Most of a training step is matmuls, which run at the power cap split or not, so splitting them gains little. The memory-bound optimizer step could gain: with each die's half of the optimizer state in its own pool and its update on its own stream, the split AdamW update above drew 15.5% less power at about the same speed. The optimizer step doesn't overlap the compute, so that would show as less energy per step rather than a faster step. The parameters and gradients that FSDP2 allocates itself stay striped across both dies.
+Most of a training step is matmuls, which ran at the power cap split or not in the GEMM table above; the optimizer update is memory-bound. Splitting only the update, measured with [locality-train-bench.py](benchmarks/locality-domains/locality-train-bench.py) on 4 nodes of 8 B300s, each node training on its own, in a synthetic training step (random tokens, a mean-square loss) of a Llama-3.1-8B-shaped model without its output layer, with [FSDP2 (ZeRO-3 mode)](../../training/model-parallelism/README.md#parallelism-network-collectives), bf16 compute, full [activation checkpointing](../../training/performance/README.md#gradient-checkpointing) and one 32Ki-token sequence per GPU:
+
+- Both settings use PyTorch's foreach AdamW: by default one optimizer on the whole GPU; split, one per die, each updating half of the parameters on that die's stream, with their optimizer state in that die's memory pool.
+- The parameters and gradients, which FSDP2 allocates, stay striped across both dies.
+- The last two rows run the update alone, back to back for 10 seconds, on one step's gradients.
+- Each time is the longest among the 8 GPUs in a step, then the median over the steps. Power and energy consumption come from NVML's energy counter. Each value is the median over the 4 nodes of the mean of two runs. The % is against the default, + is better (shorter time, lower power and energy consumption).
+
+| Metric                                                        | Default |         Split |
+| :------------------------------------------------------------ | ------: | ------------: |
+| Training step (ms)                                            |    2875 |  2874 (+0.0%) |
+| Optimizer update within the step (ms)                         |   11.96 | 11.69 (+2.2%) |
+| Energy consumption of the 8 GPUs per step (J)                 |   24808 | 24807 (+0.0%) |
+| Update alone: power per GPU (W)                               |    1019 |   921 (+9.6%) |
+| Update alone: energy consumption of the 8 GPUs per update (J) |    95.0 | 84.8 (+10.7%) |
+
+The update takes 0.4% of the step, so splitting it made no measurable difference to the step's time or energy consumption.
 
 
 ### Caches
@@ -1069,7 +1084,7 @@ Where vendor documentation defines the scope and qualifier, the relationship is 
 
 These examples are product-specific relationships, not conversion rules. Before comparing values, check whether the specification describes electrical input or thermal design, which components it includes, and whether the value is typical, default, maximum, peak, or configurable. Actual draw varies with workload and the configured power limit.
 
-If you're a cloud compute user you normally don't care about these values because power consumption is already included in your package. For those who host their own hardware, these values help determine how much power and cooling to provision without power-limit or thermal throttling.
+If you're a cloud compute user you normally don't care about these values because power consumption is already included in your package. For those who [host their own hardware](../../insights/rent-or-buy-gpus/README.md#what-owning-costs-besides-the-hardware), these values help determine how much power and cooling to provision without power-limit or thermal throttling.
 
 Beyond sizing power and cooling infrastructure, these specifications can also help explain sustained performance. With adequate cooling, more power headroom may reduce power-limit throttling and allow an accelerator to sustain higher performance, but a higher power specification alone does not prove faster compute or better efficiency. Efficiency requires comparable work-per-energy measurements such as FLOP/J or tokens/J. For example, AMD publishes the same peak arithmetic throughput for MI325X and MI300X, but MI325X pairs a 1000W rather than 750W peak TBP with 33% more HBM capacity and 13% more memory bandwidth; its nominal peak arithmetic per watt is therefore 25% lower, while measured efficiency may differ on memory-bound workloads.
 

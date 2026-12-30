@@ -141,6 +141,8 @@ When you have a file with hundreds or thousands of prompts that you need to run 
 
 The 2 main use cases are often optimized for different performance metrics - the online inference use case requires a very low TTFT and low latency, whereas the offline inference requires high throughput. The combined prefill and decode token processing throughput is the key metric for any type of inference because it defines the total cost of the inference service. In the case of online inference, the better the combined throughput the more users can be served with the same hardware. For offline inference, it's clear that the faster the inference is done, the smaller the compute costs will be.
 
+Whether serving a model on your own GPUs costs less than paying a provider per token depends on that throughput and on how busy the GPUs are: see [Inference: owning GPUs or paying per token](../insights/rent-or-buy-gpus/README.md#inference-owning-gpus-or-paying-per-token).
+
 
 ### Batching
 

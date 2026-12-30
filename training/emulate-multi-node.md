@@ -195,7 +195,7 @@ worker-1 slots=2
 ```
 and the `CUDA_VISIBLE_DEVICES` hack to:
 
-```bash
+```python
 if os.environ["RANK"] in ["2", "3"]:
     os.environ["CUDA_VISIBLE_DEVICES"] = "2,3"
 ```

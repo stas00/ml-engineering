@@ -1131,7 +1131,9 @@ for i, (x, y) in enumerate(micro_batches):
 optimizer.step()
 ```
 
-The throughput gain depends on how much [communication overlaps with computation](../../network/exposed-communication.md#data-parallel-patterns-with-gradient-accumulation).
+You only need this in your own training loop: HF Trainer does it for you, and so does Accelerate if you use its `accumulate()` context manager.
+
+The slower the network between the nodes, the more this can improve the training throughput. The actual gain depends on how much [communication overlaps with computation](../../network/exposed-communication.md#data-parallel-patterns-with-gradient-accumulation).
 
 
 ### Gradient Checkpointing
@@ -1190,6 +1192,8 @@ The most common optimizer is Adam. It and its derivatives all use 8 bytes per pa
 - There are quantized solutions like `bnb.optim.Adam8bit` which uses only 2 bytes instead of 8 (1 byte per momentum).  You can get it from [here](https://github.com/bitsandbytes-foundation/bitsandbytes). Once installed, if you're using HF Trainer, you can enable it on with just passing `--optim adamw_bnb_8bit`!
 
 For speed comparisons see [this benchmark](https://github.com/huggingface/transformers/issues/22101) Speed-wise:`apex`'s `apex.optimizers.FusedAdam` optimizer is so far the fastest implementation of Adam. Since pytorch-2.0 [torch.optim.AdamW](https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html) added support for `fused=True` option, which brings it almost on par with `apex.optimizers.FusedAdam`.
+
+On GPUs made of two dies, such as B200 and B300, the optimizer update can be split so that each die updates half of the parameters, with their optimizer state in its own memory. This cuts the power the update draws, but made no measurable difference to the time of a training step: see [Locality domains](../../compute/accelerator/README.md#locality-domains-gpus-made-of-two-dies).
 
 
 

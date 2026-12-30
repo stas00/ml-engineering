@@ -224,7 +224,7 @@ Swap in your own model, GPUs, and prices, then work through the two-part decisio
 1. Pin an identical software stack on both GPUs (see ["compare on an identical software stack" above](#caveats)) — otherwise you're measuring the stack, not the hardware.
 2. Sweep the axis that shifts your attention/dense (or otherwise-accelerated/non-accelerated) split — for LLM training that's sequence length; for other workloads it may be batch size, resolution, or something else entirely.
 3. Sweep memory-limited configs on the old GPU until it OOMs, and check what the new GPU can additionally fit.
-4. Get your actual \$/GPU-hour on old vs new, and compute \$/token or \$/step at each point on the sweep, not just at the top of the sweep.
+4. Get your [actual \$/GPU-hour](../rent-or-buy-gpus/README.md#when-buying-pays) on old vs new, and compute \$/token or \$/step at each point on the sweep, not just at the top of the sweep.
 5. Check for gotchas that invalidate the comparison: beta kernels, packed vs unpacked data, thermal throttling, silicon-lottery variance across GPUs on the same node (see [Not all accelerators are created equal](../../compute/accelerator/README.md#not-all-accelerators-are-created-equal)).
 
 If you use [FSDP](../../training/model-parallelism/README.md) for scaling — it should be somewhat equal in performance to Deepspeed ZeRO — you might have to tweak the config a bit to match your exact setup, but, of course, ideally benchmark your exact software.

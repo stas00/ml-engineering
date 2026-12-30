@@ -161,10 +161,12 @@ Pros:
 
 Cons:
 
-- You're stuck with the outdated hardware just a few years after it was purchased - might be able to resell
+- You're [stuck with the outdated hardware](rent-or-buy-gpus/README.md#getting-stuck-with-an-older-generation) just a few years after it was purchased - might be able to resell
 - Must buy more than needed - Hardware tends to break, especially when it's used 24/7, RMA could take weeks
 - Have to hire talent to manage the in-house solution
 - Have to figure out cooling, electric costs, insurance, etc.
+
+For what these costs come to, and when buying beats renting, see [Renting GPUs, Buying Them, or Paying per Token](rent-or-buy-gpus/README.md).
 
 
 

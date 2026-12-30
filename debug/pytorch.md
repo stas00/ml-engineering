@@ -168,7 +168,9 @@ if tokenizer_json["model"]["type"] == "BPE":
     merges = tokenizer_json["model"]["merges"]
     new_merges = []
     for i in range(len(merges)):
-        a, b = merges[i].split()
+        # newer tokenizers versions store each merge as a pair
+        m = merges[i]
+        a, b = m.split() if isinstance(m, str) else m
         new_token = "".join((a, b))
         if a in new_vocab and b in new_vocab and new_token in new_vocab:
             new_merges.append(merges[i])
@@ -276,40 +278,39 @@ Here is the full version of [make_tiny_model.py](https://huggingface.co/stas/tin
 
 ##### SentencePiece vocab shrinking
 
-First clone SentencePiece into a parent dir:
+First install SentencePiece:
 ```bash
-git clone https://github.com/google/sentencepiece
+pip install sentencepiece
 ```
 Now to the shrinking:
 ```python
+import os
+
 # workaround for fast tokenizer protobuf issue, and it's much faster too!
 os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
 
+from huggingface_hub import hf_hub_download
+from sentencepiece import sentencepiece_model_pb2 as model
 from transformers import XLMRobertaTokenizerFast
 
 mname = "xlm-roberta-base"
 
 # Shrink the orig vocab to keep things small
 vocab_keep_items = 5000
-tmp_dir = f"/tmp/{mname}"
-vocab_orig_path = f"{tmp_dir}/sentencepiece.bpe.model" # this name can be different
-vocab_short_path = f"{tmp_dir}/spiece-short.model"
-# HACK: need the sentencepiece source to get sentencepiece_model_pb2, as it doesn't get installed
-sys.path.append("../sentencepiece/python/src/sentencepiece")
-import sentencepiece_model_pb2 as model
-tokenizer_orig = XLMRobertaTokenizerFast.from_pretrained(mname)
-tokenizer_orig.save_pretrained(tmp_dir)
-with open(vocab_orig_path, 'rb') as f: data = f.read()
+vocab_file = "sentencepiece.bpe.model" # this name can be different
+tmp_dir = f"/tmp/{mname}-tiny"
+os.makedirs(tmp_dir, exist_ok=True)
+with open(hf_hub_download(mname, vocab_file), 'rb') as f: data = f.read()
 # adapted from https://blog.ceshine.net/post/trim-down-sentencepiece-vocabulary/
 m = model.ModelProto()
 m.ParseFromString(data)
 print(f"Shrinking vocab from original {len(m.pieces)} dict items")
 for i in range(len(m.pieces) - vocab_keep_items): _ = m.pieces.pop()
 print(f"new dict {len(m.pieces)}")
-with open(vocab_short_path, 'wb') as f: f.write(m.SerializeToString())
+with open(f"{tmp_dir}/{vocab_file}", 'wb') as f: f.write(m.SerializeToString())
 m = None
 
-tokenizer_fast_tiny = XLMRobertaTokenizerFast(vocab_file=vocab_short_path)
+tokenizer_fast_tiny = XLMRobertaTokenizerFast.from_pretrained(tmp_dir)
 tokenizer_fast_tiny.save_pretrained(".")
 ```
 
@@ -1666,6 +1667,9 @@ Now you can call it and see the many details about the tensor:
 ```python
 x = torch.ones(2, dtype=torch.float16)
 print(get_tensor_metadata(x, "x", formatted=True))
+```
+which prints:
+```
 x:
 device=cpu             # device type
 dtype=torch.float16    # precision
@@ -1963,6 +1967,7 @@ torch.isnan(t).all() # all values are NaN
 So to debug one would need to find which layer and model parameters hit `nan` gradients. But in some situation it's the loss function that fails. Here is an example:
 
 ```python
+import torch
 from transformers import AutoModelForCausalLM
 model = AutoModelForCausalLM.from_pretrained("gpt2")
 loss = model.loss_function(
@@ -1990,7 +1995,7 @@ If you start getting `loss=NaN` or the model inhibits some other abnormal behavi
 Let's use a `t5-large` model for this demonstration.
 
 ```python
-from .underflow_overflow import DebugUnderflowOverflow
+from underflow_overflow import DebugUnderflowOverflow
 from transformers import AutoModel
 
 model = AutoModel.from_pretrained("t5-large")
@@ -2160,7 +2165,7 @@ Actually, the detector already reports these because each of the calls in the ex
 Additionally, if you're instantiating the debugger in your own code, you can adjust the number of frames printed from its default, e.g.:
 
 ```python
-from .underflow_overflow import DebugUnderflowOverflow
+from underflow_overflow import DebugUnderflowOverflow
 
 debug_overflow = DebugUnderflowOverflow(model, max_frames_to_save=100)
 ```
