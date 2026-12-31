@@ -1110,14 +1110,6 @@ async def _stream_subprocess(cmd, env=None, stdin=None, timeout=None, quiet=Fals
         env=env,
     )
 
-    # note: there is a warning for a possible deadlock when using `wait` with huge amounts of data in the pipe
-    # https://docs.python.org/3/library/asyncio-subprocess.html#asyncio.asyncio.subprocess.Process.wait
-    #
-    # If it starts hanging, will need to switch to the following code. The problem is that no data
-    # will be seen until it's done and if it hangs for example there will be no debug info.
-    # out, err = await p.communicate()
-    # return _RunOutput(p.returncode, out, err)
-
     out = []
     err = []
 
@@ -1127,22 +1119,34 @@ async def _stream_subprocess(cmd, env=None, stdin=None, timeout=None, quiet=Fals
         if not quiet:
             print(label, line, file=pipe)
 
-    # XXX: the timeout doesn't seem to make any difference here
-    await asyncio.wait(
-        [
-            asyncio.create_task(_read_stream(p.stdout, lambda line: tee(line, out, sys.stdout, label="stdout:"))),
-            asyncio.create_task(_read_stream(p.stderr, lambda line: tee(line, err, sys.stderr, label="stderr:"))),
-        ],
-        timeout=timeout,
-    )
-    return _RunOutput(await p.wait(), out, err)
+    tasks = [
+        asyncio.create_task(_read_stream(p.stdout, lambda line: tee(line, out, sys.stdout, label="stdout:"))),
+        asyncio.create_task(_read_stream(p.stderr, lambda line: tee(line, err, sys.stderr, label="stderr:"))),
+        asyncio.create_task(p.wait()),
+    ]
+    try:
+        done, pending = await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+        # On timeout, a reader failure or Ctrl-C, give launchers such as torchrun
+        # a chance to stop their workers. SIGTERM cleanup can take up to 30 seconds.
+        for stop in (p.terminate, p.kill):
+            if p.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    stop()
+                await asyncio.wait(tasks, timeout=35)
+
+    for task in done:
+        task.result()  # Raise a reader error before checking for a timeout.
+    if pending:
+        raise asyncio.TimeoutError(f"timed out after {timeout} secs, stderr:\n" + "\n".join(err))
+    return _RunOutput(p.returncode, out, err)
 
 
 def execute_subprocess_async(cmd, env=None, stdin=None, timeout=180, quiet=False, echo=True) -> _RunOutput:
     result = asyncio.run(_stream_subprocess(cmd, env=env, stdin=stdin, timeout=timeout, quiet=quiet, echo=echo))
 
     cmd_str = " ".join(cmd)
-    if result.returncode > 0:
+    if result.returncode != 0:
         stderr = "\n".join(result.stderr)
         raise RuntimeError(
             f"'{cmd_str}' failed with returncode {result.returncode}\n\n"
