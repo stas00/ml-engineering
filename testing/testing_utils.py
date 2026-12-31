@@ -1119,33 +1119,50 @@ async def _stream_subprocess(cmd, env=None, stdin=None, timeout=None, quiet=Fals
         if not quiet:
             print(label, line, file=pipe)
 
-    # A worker can close both pipes before exiting. Give all three tasks one deadline.
-    tasks = [
-        asyncio.create_task(_read_stream(p.stdout, lambda line: tee(line, out, sys.stdout, label="stdout:"))),
-        asyncio.create_task(_read_stream(p.stderr, lambda line: tee(line, err, sys.stderr, label="stderr:"))),
-        asyncio.create_task(p.wait()),
-    ]
-    try:
-        await asyncio.wait_for(asyncio.gather(*tasks), timeout=timeout)
-    except BaseException:
+    # Let launchers such as torchrun stop workers holding the pipes open.
+    # Their SIGTERM cleanup can take up to 30 seconds.
+    timed_out = False
+
+    def terminate():
+        nonlocal timed_out
+        if p.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                p.terminate()
+                timed_out = True
+
+    def kill():
         if p.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 p.kill()
-        # A failed reader can leave the other tasks running. Stop them before
-        # draining any buffered output so that the child can be reaped.
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        await p.communicate()
+
+    if timeout is not None:
+        loop = asyncio.get_running_loop()
+        terminate_timer = loop.call_later(timeout, terminate)
+        kill_timer = loop.call_later(timeout + 35, kill)
+    try:
+        await asyncio.gather(
+            _read_stream(p.stdout, lambda line: tee(line, out, sys.stdout, label="stdout:")),
+            _read_stream(p.stderr, lambda line: tee(line, err, sys.stderr, label="stderr:")),
+        )
+        returncode = await p.wait()
+    except BaseException:
+        kill()
+        await p.wait()
         raise
-    return _RunOutput(p.returncode, out, err)
+    finally:
+        if timeout is not None:
+            terminate_timer.cancel()
+            kill_timer.cancel()
+    if timed_out:
+        raise asyncio.TimeoutError(f"timed out after {timeout} secs, stderr:\n" + "\n".join(err))
+    return _RunOutput(returncode, out, err)
 
 
 def execute_subprocess_async(cmd, env=None, stdin=None, timeout=180, quiet=False, echo=True) -> _RunOutput:
     result = asyncio.run(_stream_subprocess(cmd, env=env, stdin=stdin, timeout=timeout, quiet=quiet, echo=echo))
 
     cmd_str = " ".join(cmd)
-    if result.returncode > 0:
+    if result.returncode != 0:
         stderr = "\n".join(result.stderr)
         raise RuntimeError(
             f"'{cmd_str}' failed with returncode {result.returncode}\n\n"
