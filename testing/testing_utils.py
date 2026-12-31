@@ -1119,43 +1119,27 @@ async def _stream_subprocess(cmd, env=None, stdin=None, timeout=None, quiet=Fals
         if not quiet:
             print(label, line, file=pipe)
 
-    # Let launchers such as torchrun stop workers holding the pipes open.
-    # Their SIGTERM cleanup can take up to 30 seconds.
-    timed_out = False
-
-    def terminate():
-        nonlocal timed_out
-        if p.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                p.terminate()
-                timed_out = True
-
-    def kill():
-        if p.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                p.kill()
-
-    if timeout is not None:
-        loop = asyncio.get_running_loop()
-        terminate_timer = loop.call_later(timeout, terminate)
-        kill_timer = loop.call_later(timeout + 35, kill)
+    tasks = [
+        asyncio.create_task(_read_stream(p.stdout, lambda line: tee(line, out, sys.stdout, label="stdout:"))),
+        asyncio.create_task(_read_stream(p.stderr, lambda line: tee(line, err, sys.stderr, label="stderr:"))),
+        asyncio.create_task(p.wait()),
+    ]
     try:
-        await asyncio.gather(
-            _read_stream(p.stdout, lambda line: tee(line, out, sys.stdout, label="stdout:")),
-            _read_stream(p.stderr, lambda line: tee(line, err, sys.stderr, label="stderr:")),
-        )
-        returncode = await p.wait()
-    except BaseException:
-        kill()
-        await p.wait()
-        raise
+        done, pending = await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_EXCEPTION)
     finally:
-        if timeout is not None:
-            terminate_timer.cancel()
-            kill_timer.cancel()
-    if timed_out:
+        # On timeout, a reader failure or Ctrl-C, give launchers such as torchrun
+        # a chance to stop their workers. SIGTERM cleanup can take up to 30 seconds.
+        for stop in (p.terminate, p.kill):
+            if p.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    stop()
+                await asyncio.wait(tasks, timeout=35)
+
+    for task in done:
+        task.result()  # Raise a reader error before checking for a timeout.
+    if pending:
         raise asyncio.TimeoutError(f"timed out after {timeout} secs, stderr:\n" + "\n".join(err))
-    return _RunOutput(returncode, out, err)
+    return _RunOutput(p.returncode, out, err)
 
 
 def execute_subprocess_async(cmd, env=None, stdin=None, timeout=180, quiet=False, echo=True) -> _RunOutput:
