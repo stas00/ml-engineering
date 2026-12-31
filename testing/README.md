@@ -392,6 +392,21 @@ CUDA_VISIBLE_DEVICES=0,1 RUN_SLOW=1 pytest -sv tests/test_trainer_distributed.py
 
 (`RUN_SLOW` is a special decorator used by HF Transformers to normally skip heavy tests)
 
+If the ranks deadlock, the test never ends and blocks the rest of the test run. To prevent that, give `execute_subprocess_async` a `timeout` in seconds, as by default there is none:
+
+```python
+import unittest
+from testing_utils import execute_subprocess_async
+
+
+class DistributedTest(unittest.TestCase):
+    def test_train(self):
+        cmd = ["torchrun", "--nproc_per_node=2", "train.py"]
+        execute_subprocess_async(cmd, timeout=600)
+```
+
+When the time is up, `torchrun` gets SIGTERM. It then stops its workers: by default it gives them 30 seconds to exit and kills those that are still running. `execute_subprocess_async` waits for 35 seconds, so that `torchrun` can finish this, and only then kills `torchrun` itself. The test fails with `asyncio.TimeoutError`, which includes what was printed to stderr.
+
 ### Output capture
 
 During test execution any output sent to `stdout` and `stderr` is captured. If a test or a setup method fails, its according captured output will usually be shown along with the failure traceback.

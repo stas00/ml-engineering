@@ -93,9 +93,7 @@ def require_torch_no_gpus(test_case):
 
     To run *only* the no gpu tests, assuming all test names contain no_gpu: $ pytest -sv ./tests -k "no_gpu"
     """
-    import torch
-
-    if is_torch_available() and torch.cuda.device_count() > 0:
+    if get_gpu_count() > 0:
         return unittest.skip("test requires an environment w/o GPUs")(test_case)
     else:
         return test_case
@@ -619,8 +617,8 @@ class TestCasePlus(unittest.TestCase):
         self.teardown_tmp_dirs = []
 
         # figure out the resolved paths for repo_root, tests,  etc.
-        self._test_file_path = inspect.getfile(self.__class__)
-        path = Path(self._test_file_path).resolve()
+        path = Path(inspect.getfile(self.__class__)).resolve()
+        self._test_file_path = path
         self._test_file_dir = path.parents[0]
         for up in [1, 2, 3]:
             tmp_dir = path.parents[up]
@@ -1142,7 +1140,19 @@ async def _stream_subprocess(cmd, env=None, stdin=None, timeout=None, quiet=Fals
     return _RunOutput(p.returncode, out, err)
 
 
-def execute_subprocess_async(cmd, env=None, stdin=None, timeout=180, quiet=False, echo=True) -> _RunOutput:
+def execute_subprocess_async(cmd, env=None, stdin=None, timeout=None, quiet=False, echo=True) -> _RunOutput:
+    """
+    Run `cmd` in a subprocess and return its return code, stdout and
+    stderr.
+
+    If it runs longer than `timeout` seconds, it gets SIGTERM, and is
+    killed if it's still running 35 seconds later. On SIGTERM torchrun
+    by default gives its workers 30 seconds to exit and then kills
+    them, so it has to be given longer than that.
+
+    On a timeout `asyncio.TimeoutError` is raised, with the stderr of
+    `cmd` in its message. With `timeout=None` there is no limit.
+    """
     result = asyncio.run(_stream_subprocess(cmd, env=env, stdin=stdin, timeout=timeout, quiet=quiet, echo=echo))
 
     cmd_str = " ".join(cmd)
