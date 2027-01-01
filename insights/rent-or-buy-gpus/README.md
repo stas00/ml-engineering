@@ -128,7 +128,7 @@ PUE (power usage effectiveness) is the datacenter's total power divided by the p
 And the costs that are easy to miss:
 
 - **Reserved power is paid whether used or not:** colocation charges a fixed monthly commitment for it. Ask whether electricity and cooling are included or billed on top.
-- **Months can pass before the first job,** or years when datacenter space is scarce: in mid-2026, for example, [most new North American leases were for space due in 2028](https://www.jll.com/en-us/insights/market-dynamics/north-america-data-centers). The servers also have to be built, [burned in](../how-to-choose-cloud-provider.md#accelerators-need-to-be-burned-in), i.e. stress-tested to catch early failures, delivered and installed.
+- **Months can pass before the first job,** or years when datacenter space is scarce: in mid-2026, for example, [most tenants signing for North American datacenter space contracted for 2028 delivery](https://www.jll.com/en-us/insights/market-dynamics/north-america-data-centers). The servers also have to be built, [burned in](../how-to-choose-cloud-provider.md#accelerators-need-to-be-burned-in), i.e. stress-tested to catch early failures, delivered and installed.
 - **Hardware breaks, and you fix it.** Among new GPUs, [as many as 10% can fail early on](../../training/fault-tolerance/README.md#preferring-fixed-accelerator-allocations-to-dynamic-ones), and more fail later. The optical modules that connect the network's fiber cables are [expensive and fail often](https://newsletter.semianalysis.com/p/ai-neocloud-playbook-and-anatomy) too.
 - **Hiring:** qualified datacenter staff are hard to find. Good [system administrators](../how-to-choose-cloud-provider.md#system-administration) who know ML workloads are hard to find too.
 - **The resale price is unknown:** one estimate values a used GPU at [what it can still earn in rent](https://www.silicondata.com/blog/gpu-rents-outrun-forward-curve-h100-b200), which goes up and down. Check that buying still pays if you get nothing back.
@@ -167,11 +167,10 @@ Rows are rounded; the total is their unrounded sum. The example pays for power s
 At some point hiring a full-time engineer is likely to be more cost-effective than paying per hour. For example, at $150 per hour, a $200,000 a year engineer costs less once you need more than about 110 hours a month.
 
 - **Against on-demand rent,** which stops when you release the GPUs, owning is cheaper once the GPUs are busy more than the owned cost divided by the rent: at an example $9 per GPU-hour, 32% of the time for one server and 36% for 64, over all 5 years.
-- **Against a term contract,** which is paid when idle just like owned hardware, compare with a contract as long as you'd keep the servers. At an example $4 per GPU-hour for 5 years, owning costs 72% of renting for one server and 81% for 64. A 1-year contract costs more per hour, an example $7, but it doesn't tie you to the same GPUs for 5 years.
-- **Breaking even isn't a saving yet.** Against the same $4 for 5 years, and if the GPUs are never idle, one server takes about 3.1 years to break even, and 64 servers 3.8 years. Only the years after that are a saving, and only if you still need the GPUs then.
-  - **If the 64 servers are idle 20% of the time,** you could have rented 20% fewer of them, so it takes 5 years.
+- **Against a term contract,** which is paid when idle just like owned hardware: at an example $5 per GPU-hour on a 3-year contract, and if the GPUs are never idle, one server takes about 2.3 years to break even, and 64 servers 2.9 years. A 1-year contract costs more per hour, an example $7, but it doesn't tie you to the same GPUs for 3 years.
+- **Breaking even isn't a saving yet.** Only the time after that is a saving, and only if you still need the GPUs then. The 64 servers break even just before the 3-year contract would end, so most of what they save depends on the rent after that.
+  - **If the 64 servers are idle 20% of the time,** and the same work would fit on 20% fewer rented ones, it takes 3.8 years to break even, assuming the rent stays at $5 after the contract ends.
 - **You can lease the servers instead of buying them.** A finance company pays for them, and you pay it monthly, usually for 2-5 years. They can run in your own building or in a datacenter, and power, space and staff are still your cost. Depending on the lease, at the end you own the servers, or you choose between giving them back and buying them for what they're worth then.
-- **When you can't name the next 12 months of work,** renting is the safer default.
 - **[comma.ai](https://blog.comma.ai/datacenter/)** estimates its own datacenter cost a fifth or less of what the same work would have cost in the cloud; it cools with outside air and is run by a couple of engineers and technicians.
 
 Sustained use favours buying, but the actual break-even depends on the quote and how long you keep the hardware.
@@ -239,7 +238,7 @@ The measured load is 1,280 coding agents working at the same time, so being busy
 
 Cons of owning the GPUs:
 
-- **Model quality:** the best models are usually closed and sold only per token, so paying per token typically gets you a better model than the open-weight ones you can run yourself, especially on one or two GPUs. If your work needs that quality, owning GPUs won't give it to you.
+- **Model quality:** the best models are usually closed, so you can't download their weights and run them yourself. Paying per token typically gets you a better model than the open-weight ones you can run, especially on one or two GPUs. If your work needs that quality, owning GPUs won't give it to you.
 
 Pros of owning the GPUs:
 
@@ -279,7 +278,7 @@ This compares buying a Blackwell DGX Station with paying per token for the same 
   - **Online:** $0.0549 for uncached input, $0.001098 for cached input and $0.2196 for output.
   - **Batch:** $0.15 for uncached input and $0.12 for output.
 - **The Station's speed:** estimated from [one owner's measurements](https://github.com/sybil-solutions/deepseek-v4.1-flash-gb300) with a heavily patched vLLM, which I haven't verified:
-  - **One online request** generates 294 tokens/s for code, but only 173 for prose. The table's speeds are slightly lower, as they include reading the uncached input.
+  - **One online request** generates 294 tokens/s for code, but only 172.6 for prose. The table's speeds are slightly lower, as they include reading the uncached input, at the 76,490 tokens/s of the owner's test with one long prompt.
   - **24 and 196 online requests** are assumed to generate at the owner's 843 and 1,785 output tokens/s, slowed down by reading the uncached input at the owner's 48,474 tokens/s. The owner replayed requests whose input was already cached, and in the 196-request test it was about half as long as the 84Ki used here, so the real speed may be lower.
   - **Batch requests** are assumed to generate as fast as in a test that timed only the generation, with speculative decoding, 512 output tokens per request and the whole [KV cache](../../inference/README.md#kv-caching) in HBM. With 16Ki outputs the KV cache is larger, so the real speed may be lower.
 
@@ -303,7 +302,24 @@ What can change these results, with the API price staying the same:
 
 - **Idle time:** busy half the time, the Station takes at least twice as long to pay off. The 196 batch requests pay it off in 4 years if they keep it busy about 85% of the time.
 - **A KV cache that doesn't fit in HBM:** with part of it in the CPU's memory, the batch speed was 6,804 tokens/s, which makes the break-even time 4.3 years.
-- **The software:** with stock vLLM, the same owner's 196 online requests generated 5 times slower. At that speed the API would charge about $5,400 a year for them, so the Station would take over 40 years to pay off.
+- **The software:** with stock vLLM, the same owner's 196 online requests generated 5 times slower, and uncached input was read 4 times slower. At those speeds the API would charge about $5,400 a year for them, so the Station would take over 40 years to pay off.
 - **The provider:** at DeepSeek's own [off-peak price](https://api-docs.deepseek.com/quick_start/pricing), an online request costs 2.7 times as much and a batch request 4.9 times as much. If all requests were charged at it, the Station would pay off in 1.5 years with 196 online requests and in 0.6 years with 196 batch ones.
 
 Against the cheapest API that states fp8, 196 online requests running nonstop pay for the Station in about 4.3 years if the API price stays the same, and in 5.4 years if it falls 7% a year. The first is within the 5 years used in [When buying pays](#when-buying-pays), but only if the Station generates at least 1,360 output tokens/s with requests this long. With 24 online requests or fewer, it takes almost 10 years or more, or never pays off. Batch requests that keep it busy nonstop at the table's speed pay for it in 3.3 years if the API price stays the same, and in 3.9 years if it falls 7% a year. If it falls 15% a year or more, they need over 5 years or never do. If your use doesn't pay for the Station, buy it only for [the other benefits of owning](#what-else-to-weigh-before-paying-per-token).
+
+## Conclusion
+
+Pros of buying GPUs:
+
+- **It can cost less than renting,** if you keep the GPUs busy for years. In the [examples above](#when-buying-pays), GPUs that are never idle pay for themselves in 2.3-2.9 years, compared with renting them on a 3-year contract. Most of the saving comes after the contract would end, and depends on what renting costs by then.
+- **It can cost less than paying per token,** if you have enough requests to keep the GPUs busy. The [one-GPU example](#one-gpu) pays for itself in 2.2 years when it serves 50 agents around the clock.
+- **Your prompts and data stay with you,** and there are no spend or request limits.
+- **The same GPUs get more useful over time,** as open-weight models keep improving.
+
+Cons of buying GPUs:
+
+- **Idle GPUs take longer to pay for themselves.** If the computer in the one-GPU example works only 40 hours a week and is turned off the rest of the time, it takes 9.3 years instead of 2.2.
+- **You pay for much more than the GPUs.** In the 512-GPU example, network, storage, power, datacenter space, spares and staff nearly double what you pay for the GPUs and the servers they come in.
+- **You run them yourself:** it can take months before the first job runs, hardware breaks and you have to fix it, and good staff are hard to find.
+- **You keep the same GPUs for years,** while faster ones keep coming out, and you don't know what yours will sell for.
+- **You can't run the best models on them,** as those are usually closed.
